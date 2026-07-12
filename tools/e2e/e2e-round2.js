@@ -300,6 +300,14 @@ async function main() {
   assert.strictEqual(psql(`SELECT count(*) FROM public.access_tokens WHERE judge_id='${r2JudgeId}';`), "0");
   log("delete-judge: 409 while assigned, then deleted with tokens");
 
+  // 14. 失効・期限切れトークンは 7 日経過で一覧取得時に自動掃除される
+  psql(`INSERT INTO public.kuawase_sync_tokens (token_hash, token_last4, venue_id, label, created_at, expires_at) VALUES ('deadhash-r2', 'dead', '${defVenueId}', 'r2-dead', now() - interval '10 days', now() - interval '9 days');`);
+  r = await callAdmin("admin-list-kuawase-tokens", {});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.data));
+  assert.ok(!(r.data.tokens || []).some((t) => t.token_last4 === "dead"), "old expired token must be purged");
+  assert.strictEqual(psql("SELECT count(*) FROM public.kuawase_sync_tokens WHERE token_hash='deadhash-r2';"), "0");
+  log("dead token older than 7 days -> purged on list");
+
   // 後始末(自分の token・テスト用候補のみ。実運用側は kk の再接続で自動同期される)
   psql("DELETE FROM public.kuawase_sync_tokens WHERE label='r2'; DELETE FROM public.kuawase_sync_status; DELETE FROM public.kuawase_candidates;");
   console.log("\nRound2 E2E: all steps passed");

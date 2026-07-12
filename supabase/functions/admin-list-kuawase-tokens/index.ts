@@ -46,6 +46,12 @@ serve(async (req) => {
       return json({ error: "unauthorized" }, corsHeaders, 401);
     }
 
+    // 死んだトークン(失効・期限切れ)は 7 日経過で自動削除する。
+    // 一覧が無限に伸びるのを防ぎつつ、直近の失効は監査用にしばらく見えるようにする。
+    const purgeCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    await supabase.from("kuawase_sync_tokens").delete().lt("revoked_at", purgeCutoff);
+    await supabase.from("kuawase_sync_tokens").delete().lt("expires_at", purgeCutoff);
+
     const { data, error } = await supabase
       .from("kuawase_sync_tokens")
       .select(
