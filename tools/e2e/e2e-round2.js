@@ -308,6 +308,18 @@ async function main() {
   assert.strictEqual(psql("SELECT count(*) FROM public.kuawase_sync_tokens WHERE token_hash='deadhash-r2';"), "0");
   log("dead token older than 7 days -> purged on list");
 
+  // 15. トークンの手動削除(admin-delete-kuawase-token)
+  psql(`INSERT INTO public.kuawase_sync_tokens (token_hash, token_last4, venue_id, label, created_at, expires_at) VALUES ('manualdel-r2', 'mdel', '${defVenueId}', 'r2-manual', now(), now() + interval '1 day');`);
+  r = await callAdmin("admin-delete-kuawase-token", { token_hash: "manualdel-r2" });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.data));
+  assert.strictEqual(psql("SELECT count(*) FROM public.kuawase_sync_tokens WHERE token_hash='manualdel-r2';"), "0");
+  const delTokenLog = psql("SELECT count(*) FROM public.event_log WHERE event_type='KUAWASE_TOKEN_DELETED' AND detail->>'token_last4'='mdel';");
+  assert.strictEqual(delTokenLog, "1");
+  psql("DELETE FROM public.event_log WHERE event_type='KUAWASE_TOKEN_DELETED' AND detail->>'token_last4'='mdel';");
+  r = await callAdmin("admin-delete-kuawase-token", { token_hash: "manualdel-r2" });
+  assert.strictEqual(r.status, 404);
+  log("manual token delete -> removed + audit log, second delete 404");
+
   // 後始末(自分の token・テスト用候補のみ。実運用側は kk の再接続で自動同期される)
   psql("DELETE FROM public.kuawase_sync_tokens WHERE label='r2'; DELETE FROM public.kuawase_sync_status; DELETE FROM public.kuawase_candidates;");
   console.log("\nRound2 E2E: all steps passed");

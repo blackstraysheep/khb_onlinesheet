@@ -15,6 +15,7 @@
   const ADMIN_ISSUE_KUAWASE_TOKEN_URL = SUPABASE_URL + '/functions/v1/admin-issue-kuawase-token';
   const ADMIN_LIST_KUAWASE_TOKENS_URL = SUPABASE_URL + '/functions/v1/admin-list-kuawase-tokens';
   const ADMIN_REVOKE_KUAWASE_TOKEN_URL = SUPABASE_URL + '/functions/v1/admin-revoke-kuawase-token';
+  const ADMIN_DELETE_KUAWASE_TOKEN_URL = SUPABASE_URL + '/functions/v1/admin-delete-kuawase-token';
   const ADMIN_SELECT_URL = SUPABASE_URL + '/functions/v1/admin-select';
 
   const headers = {
@@ -119,6 +120,7 @@
         <td>
           <span class="action-links">
             <span class="link" data-action="revoke-kuawase-token">失効</span>
+            <span class="link link-delete" data-action="delete-kuawase-token">削除</span>
           </span>
         </td>
       `;
@@ -130,6 +132,8 @@
       } else {
         revokeLink.addEventListener('click', () => revokeToken(t));
       }
+      tr.querySelector('[data-action="delete-kuawase-token"]')
+        .addEventListener('click', () => deleteToken(t));
       tbody.appendChild(tr);
     }
   }
@@ -250,6 +254,34 @@
         return;
       }
       showMsg('#kuawaseTokenListMsg', `失効しました (...${t.token_last4})`, 'ok');
+      await refreshTokens();
+    } catch (e) {
+      showMsg('#kuawaseTokenListMsg', e.message, 'err');
+    }
+  }
+
+  // トークンの完全削除(一覧からも消える)。有効なトークンも即時無効化される。
+  async function deleteToken(t) {
+    const secret = getSecret();
+    if (!secret) return showMsg('#kuawaseTokenListMsg', '管理用シークレットを入力', 'err');
+
+    const label = t.label ? `「${t.label}」` : '';
+    const activeNote = t.revoked_at ? '' : '\nこのトークンはまだ有効です。削除すると接続中の端末は即座に使えなくなります。';
+    const ok = window.confirm(`会場 ${t.venue_code || ''} の連携トークン${label}(...${t.token_last4}) を一覧から完全に削除します。${activeNote}\nよろしいですか？`);
+    if (!ok) return;
+
+    try {
+      const res = await fetch(ADMIN_DELETE_KUAWASE_TOKEN_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ admin_secret: secret, token_hash: t.token_hash }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showMsg('#kuawaseTokenListMsg', data.error || res.statusText, 'err');
+        return;
+      }
+      showMsg('#kuawaseTokenListMsg', `削除しました (...${t.token_last4})`, 'ok');
       await refreshTokens();
     } catch (e) {
       showMsg('#kuawaseTokenListMsg', e.message, 'err');

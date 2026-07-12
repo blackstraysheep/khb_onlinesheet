@@ -46,6 +46,7 @@ tr:hover td { background: #1a2744; }
 .tag-blue { background: #3a86ff33; color: #3a86ff; }
 .tag-warn { background: #f0ad4e33; color: #f0ad4e; }
 .link { color: #3a86ff; cursor: pointer; text-decoration: underline; }
+.link-delete { color: #e63946; }
 .token-text { font-family: monospace; font-size: 0.75rem; color: #ccc; word-break: break-all; }
 .action-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .text-muted { color: #888; }
