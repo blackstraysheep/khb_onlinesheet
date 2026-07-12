@@ -43,7 +43,18 @@ async function loadState(venueId: string) {
     .select("current_match_id, epoch, accepting, e3_reached")
     .eq("venue_id", venueId)
     .maybeSingle();
-  return data ?? null;
+  if (!data) return null;
+  // kk が「読込済みの試合が OES で未開始」を検出できるよう code も返す
+  let currentMatchCode: string | null = null;
+  if (data.current_match_id) {
+    const { data: m } = await supabase
+      .from("matches")
+      .select("code")
+      .eq("id", data.current_match_id)
+      .maybeSingle();
+    currentMatchCode = m?.code ?? null;
+  }
+  return { ...data, current_match_code: currentMatchCode };
 }
 
 async function getVenueCode(venueId: string): Promise<string> {

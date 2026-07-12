@@ -116,35 +116,41 @@ async function main() {
   assert.strictEqual(status.excelHashMatched, true);
   log("manual import-candidates still works (idempotent)");
 
-  // 4. プリセット読込(E2E-1 は既に current → no-op、config へ反映)
+  // 4. プリセット読込はローカル反映のみ(OES は不変)。開始は oes-start-match で明示実行
   r = await invoke("oes-load-preset", { code: "E2E-1" });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
-  assert.strictEqual(r.alreadyCurrent, true);
   const config = JSON.parse(fs.readFileSync(userDataPaths.configPath, "utf-8"));
   assert.strictEqual(config.redTeam, "B3");
   assert.strictEqual(config.whiteTeam, "B4");
   assert.strictEqual(config.kendai, "H1");
-  log("load-preset -> config.json updated", JSON.stringify({ red: config.redTeam, white: config.whiteTeam, kendai: config.kendai }));
+  log("load-preset -> config.json updated (local only)", JSON.stringify({ red: config.redTeam, white: config.whiteTeam, kendai: config.kendai }));
+
+  // 4b. 試合を開始(SET_MATCH)。E2E-1 は e2e-oes で current 済み → no-op
+  r = await invoke("oes-start-match");
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(r.alreadyCurrent, true);
+  assert.strictEqual(r.state.current_match_code, "E2E-1", JSON.stringify(r.state));
+  log("start-match -> already current, state carries current_match_code");
 
   // 5. 表示報告(view)
   r = await invoke("oes-report-view", { kind: "view", slot: 1, sourcePage: "1.html?css=dark" });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.strictEqual(r.state.epoch, 1);
-  const lv1 = dbQuery("SELECT last_view->>'source_page' FROM public.kuawase_sync_status;");
+  const lv1 = dbQuery("SELECT last_view->>'source_page' FROM public.kuawase_sync_status WHERE venue_id=(SELECT venue_id FROM public.matches WHERE code='E2E-1');");
   assert.strictEqual(lv1, "1.html", `query param should be stripped: ${lv1}`);
   log("report view slot1 (query param stripped)");
 
   // 6. 披講報告(白): C4 の句が main 側で計算・送信される
   r = await invoke("oes-report-view", { kind: "reveal", slot: 1, sourcePage: "1.html", side: "white" });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
-  const white = dbQuery("SELECT last_view->'reveal'->>'white' FROM public.kuawase_sync_status;");
+  const white = dbQuery("SELECT last_view->'reveal'->>'white' FROM public.kuawase_sync_status WHERE venue_id=(SELECT venue_id FROM public.matches WHERE code='E2E-1');");
   assert.strictEqual(white, "白妙の句");
   log("reveal white -> haiku stored", white);
 
   // 7. 披講報告(紅): HTML 混入句は OES 側 sanitize でタグ除去
   r = await invoke("oes-report-view", { kind: "reveal", slot: 1, sourcePage: "1.html", side: "red" });
   assert.strictEqual(r.ok, true);
-  const red = dbQuery("SELECT last_view->'reveal'->>'red' FROM public.kuawase_sync_status;");
+  const red = dbQuery("SELECT last_view->'reveal'->>'red' FROM public.kuawase_sync_status WHERE venue_id=(SELECT venue_id FROM public.matches WHERE code='E2E-1');");
   assert.strictEqual(red, "初夏の月へ飛ぶ白鷺");
   log("reveal red -> sanitized haiku stored", red);
 
@@ -153,7 +159,7 @@ async function main() {
   assert.strictEqual(r.ok, true);
   r = await invoke("oes-report-view", { kind: "reveal", slot: 5, sourcePage: "5.html", side: "white" });
   assert.strictEqual(r.ok, true);
-  const w5 = dbQuery("SELECT last_view->'reveal'->>'white' FROM public.kuawase_sync_status;");
+  const w5 = dbQuery("SELECT last_view->'reveal'->>'white' FROM public.kuawase_sync_status WHERE venue_id=(SELECT venue_id FROM public.matches WHERE code='E2E-1');");
   assert.strictEqual(w5, "", `sentinel must be null, got: ${w5}`);
   log("reveal missing haiku -> null");
 
@@ -167,15 +173,15 @@ async function main() {
   fs.writeFileSync(userDataPaths.excelDataPath, JSON.stringify(excelData, null, 4), "utf-8");
   log("tampered excel -> preset_mismatch (load blocked)");
 
-  // 10. オフライン: 到達不能 URL に切替 → 読込はローカル反映+dirty
+  // 10. オフライン: 到達不能 URL に切替 → 読込(ローカルのみ)は成功、開始は network_error
   r = await invoke("oes-set-connection", { baseUrl: "http://127.0.0.1:59999", token: "" });
   assert.strictEqual(r.ok, false, JSON.stringify(r)); // 接続テスト自体は失敗する
   r = await invoke("oes-load-preset", { code: "E2E-1" });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
-  assert.strictEqual(r.offline, true);
-  status = await invoke("oes-get-status");
-  assert.strictEqual(status.dirty, true);
-  log("offline load -> local apply + dirty flag");
+  r = await invoke("oes-start-match");
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.error, "network_error");
+  log("offline: load still works locally, start-match -> network_error");
 
   // 11. 復帰: URL を戻す(token 欄は空 = 保存済み token を維持)→ dirty 解消
   r = await invoke("oes-set-connection", { baseUrl: BASE, token: "" });

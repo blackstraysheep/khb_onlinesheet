@@ -51,7 +51,7 @@ const log = (msg, extra = "") => console.log(`[r2-${String(++step).padStart(2, "
 async function main() {
   // 0. クリーンアップ(token は自分の label のみ消す。手動テスト用 token を巻き込まない)
   psql(`DELETE FROM public.kuawase_sync_tokens WHERE label='r2';
-        DELETE FROM public.kuawase_sync_status;
+        DELETE FROM public.kuawase_sync_status WHERE venue_id=(SELECT id FROM public.venues WHERE code='default');
         DELETE FROM public.kuawase_candidates;
         UPDATE public.state SET current_match_id=NULL WHERE current_match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
         DELETE FROM public.event_log WHERE match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
@@ -252,7 +252,7 @@ async function main() {
   });
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   assert.strictEqual(r.data.enabled, false, JSON.stringify(r.data));
-  assert.strictEqual(psql("SELECT enabled FROM public.kuawase_sync_status;"), "f", "report must not re-enable");
+  assert.strictEqual(psql(`SELECT enabled FROM public.kuawase_sync_status WHERE venue_id='${defVenueId}';`), "f", "report must not re-enable");
   log("admin disable -> report returns enabled=false (and stays disabled)");
 
   // 11. 進行中の試合の削除 → 409、current 解除後 → 削除成功
@@ -321,7 +321,7 @@ async function main() {
   log("manual token delete -> removed + audit log, second delete 404");
 
   // 後始末(自分の token・テスト用候補のみ。実運用側は kk の再接続で自動同期される)
-  psql("DELETE FROM public.kuawase_sync_tokens WHERE label='r2'; DELETE FROM public.kuawase_sync_status; DELETE FROM public.kuawase_candidates;");
+  psql("DELETE FROM public.kuawase_sync_tokens WHERE label='r2'; DELETE FROM public.kuawase_sync_status WHERE venue_id=(SELECT id FROM public.venues WHERE code='default'); DELETE FROM public.kuawase_candidates;");
   console.log("\nRound2 E2E: all steps passed");
 }
 

@@ -106,6 +106,17 @@ serve(async (req) => {
       .eq("venue_id", venueId)
       .maybeSingle();
 
+    // kk の「未開始」検出用に現在試合の code も添える
+    let currentMatchCode: string | null = null;
+    if (stateRow?.current_match_id) {
+      const { data: cm } = await supabase
+        .from("matches")
+        .select("code")
+        .eq("id", stateRow.current_match_id)
+        .maybeSingle();
+      currentMatchCode = cm?.code ?? null;
+    }
+
     // deno-lint-ignore no-explicit-any
     let reportedMatch: any = null;
     if (matchCode) {
@@ -266,7 +277,7 @@ serve(async (req) => {
       // OES 管理画面から連携解除された場合、kk はこの enabled=false を見て
       // 統合 UI を落とす(report は enabled を書き換えないが、返しはする)。
       enabled: statusRow ? statusRow.enabled === true : true,
-      state: stateRow ?? null,
+      state: stateRow ? { ...stateRow, current_match_code: currentMatchCode } : null,
       presets_fingerprint: presetsFingerprint,
       warnings,
     }, corsHeaders);
