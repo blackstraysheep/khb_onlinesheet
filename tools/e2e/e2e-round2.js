@@ -121,7 +121,9 @@ async function main() {
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   assert.strictEqual(r.data.enabled, true, JSON.stringify(r.data));
   assert.ok(!(r.data.warnings || []).some((w) => w.code === "MATCH_CONFIG_CHANGED"), JSON.stringify(r.data.warnings));
-  log("report -> enabled=true, no config-changed warning");
+  const fp1 = r.data.presets_fingerprint;
+  assert.ok(typeof fp1 === "string" && fp1.length > 0, "report must include presets_fingerprint");
+  log("report -> enabled=true, fingerprint present, no config-changed warning");
 
   // 3b. OES 側で試合を編集(チーム名変更)→ MATCH_CONFIG_CHANGED 警告
   psql(`UPDATE public.matches SET red_team_name='紅組改' WHERE id='${matchId}';`);
@@ -131,8 +133,9 @@ async function main() {
   });
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   assert.ok((r.data.warnings || []).some((w) => w.code === "MATCH_CONFIG_CHANGED"), JSON.stringify(r.data.warnings));
+  assert.notStrictEqual(r.data.presets_fingerprint, fp1, "fingerprint must change when a match is edited");
   psql(`UPDATE public.matches SET red_team_name='紅組' WHERE id='${matchId}';`);
-  log("edit match on OES -> MATCH_CONFIG_CHANGED warning");
+  log("edit match on OES -> MATCH_CONFIG_CHANGED warning + fingerprint changed");
 
   // 3c. 同会場・同一タイムラインの試合作成 → 409 duplicate_timeline
   r = await callAdmin("admin-setup-match", {

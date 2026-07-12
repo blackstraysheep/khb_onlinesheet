@@ -15,6 +15,7 @@ import { buildCorsHeaders } from "../_shared/cors.ts";
 import { authorizeKuawaseSync, isAllowedKuawaseOrigin } from "../_shared/kuawase-auth.ts";
 import { sanitizeText } from "../_shared/sanitize.ts";
 import { slotToEpoch } from "../_shared/bout.ts";
+import { sha256Hex } from "../_shared/token.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -251,12 +252,22 @@ serve(async (req) => {
       .update({ last_event_id: eventId })
       .eq("token_hash", tokenRow.token_hash);
 
+    // この会場の試合設定のフィンガープリント。kk はこれの変化を見て
+    // プリセットを即時再取得する(5秒ポーリングへの相乗りで擬似リアルタイム化)。
+    const { data: fpRows } = await supabase
+      .from("matches")
+      .select("code, name, red_team_name, white_team_name, kendai_name, num_bouts, timeline, kuawase_ref")
+      .eq("venue_id", venueId)
+      .order("code", { ascending: true });
+    const presetsFingerprint = await sha256Hex(JSON.stringify(fpRows ?? []));
+
     return json({
       ok: true,
       // OES 管理画面から連携解除された場合、kk はこの enabled=false を見て
       // 統合 UI を落とす(report は enabled を書き換えないが、返しはする)。
       enabled: statusRow ? statusRow.enabled === true : true,
       state: stateRow ?? null,
+      presets_fingerprint: presetsFingerprint,
       warnings,
     }, corsHeaders);
   } catch (e) {
