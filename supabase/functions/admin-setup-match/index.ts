@@ -5,6 +5,7 @@ import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
 import { timingSafeEqual } from "../_shared/secret.ts";
 import { sha256Hex, tokenLast4 } from "../_shared/token.ts";
 import { sanitizeText } from "../_shared/sanitize.ts";
+import { findSameTimelineJudgeConflicts } from "../_shared/judge-conflicts.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -192,6 +193,69 @@ serve(async (req) => {
       if (selErr) {
         console.error("matches select error", selErr);
         return json({ error: "failed to select match" }, 500);
+      }
+
+      // 同会場・同一タイムラインの試合は 1 つまで(進行の同一性を担保する。
+      // 別会場の同一タイムラインは並行進行のために許可)。
+      {
+        const { data: dupRows } = await supabase
+          .from("matches")
+          .select("id, code, name")
+          .eq("venue_id", venueId)
+          .eq("timeline", timeline);
+        const dup = (dupRows ?? []).find((m) =>
+          !existing || String(m.id) !== String(existing.id)
+        );
+        if (dup) {
+          return json({
+            error: "duplicate_timeline",
+            detail: {
+              timeline,
+              other_match_code: dup.code,
+              other_match_name: dup.name ?? null,
+            },
+          }, 409);
+        }
+      }
+
+      // 同一タイムラインの他試合(全会場)に同じ審査員が割り当てられないよう、
+      // この試合の最終的な担当(既存割当 ∪ judges パラメータの既存審査員)を事前チェック。
+      // judges パラメータで新規作成される審査員はどこにも割当が無いので対象外。
+      {
+        const prospectiveJudgeIds = new Set<string>();
+        if (existing) {
+          const { data: assigned } = await supabase
+            .from("expected_judges")
+            .select("judge_id")
+            .eq("match_id", existing.id);
+          // deno-lint-ignore no-explicit-any
+          for (const r of assigned ?? []) prospectiveJudgeIds.add(String((r as any).judge_id));
+        }
+        const judgeNames = (judges ?? [])
+          // deno-lint-ignore no-explicit-any
+          .map((j: any) => (j?.name || "").trim())
+          .filter((n: string) => n);
+        if (judgeNames.length > 0) {
+          const { data: namedJudges } = await supabase
+            .from("judges")
+            .select("id, name")
+            .in("name", judgeNames);
+          // deno-lint-ignore no-explicit-any
+          for (const j of namedJudges ?? []) prospectiveJudgeIds.add(String((j as any).id));
+        }
+
+        const conflicts = await findSameTimelineJudgeConflicts({
+          supabase,
+          timeline,
+          judgeIds: [...prospectiveJudgeIds],
+          excludeMatchId: existing ? String(existing.id) : null,
+        });
+        if (conflicts.length > 0) {
+          return json({
+            error: "same_timeline_judge_conflict",
+            conflicts,
+          }, 409);
+        }
       }
 
       // 名前系フィールドはサニタイズして保存する(タグは <br> のみ許可)。

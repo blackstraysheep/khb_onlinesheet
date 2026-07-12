@@ -59,7 +59,8 @@ async function main() {
         DELETE FROM public.submissions WHERE match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
         DELETE FROM public.expected_judges WHERE match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
         DELETE FROM public.event_log WHERE event_type='ADMIN_DELETE_MATCH' AND detail->>'match_code'='R2-1';
-        DELETE FROM public.matches WHERE code='R2-1';`);
+        DELETE FROM public.expected_judges WHERE match_id IN (SELECT id FROM public.matches WHERE code IN ('R2-B','R2-C','R2-DUP'));
+        DELETE FROM public.matches WHERE code IN ('R2-1','R2-B','R2-C','R2-DUP');`);
   log("cleanup done");
 
   // 1. token + 試合(3番勝負、審査員1名)。試合名に <br> と不許可タグを混ぜる
@@ -70,7 +71,7 @@ async function main() {
   r = await callAdmin("admin-setup-match", {
     venue_code: "default", match_code: "R2-1",
     match_name: "R2決勝<br>第一試合<b>x</b>",
-    timeline: 99, num_bouts: 3,
+    timeline: 96, num_bouts: 3,
     red_team_name: "紅組", white_team_name: "白組",
     judges: [{ name: "R2審査員" }],
   });
@@ -132,6 +133,39 @@ async function main() {
   assert.ok((r.data.warnings || []).some((w) => w.code === "MATCH_CONFIG_CHANGED"), JSON.stringify(r.data.warnings));
   psql(`UPDATE public.matches SET red_team_name='紅組' WHERE id='${matchId}';`);
   log("edit match on OES -> MATCH_CONFIG_CHANGED warning");
+
+  // 3c. 同会場・同一タイムラインの試合作成 → 409 duplicate_timeline
+  r = await callAdmin("admin-setup-match", {
+    venue_code: "default", match_code: "R2-DUP", match_name: "重複TL", timeline: 96, num_bouts: 3,
+  });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.data));
+  assert.strictEqual(r.data.error, "duplicate_timeline");
+  log("same venue + same timeline -> 409 duplicate_timeline");
+
+  // 3d. 同一タイムラインの他試合に同一審査員の割当 → 409 same_timeline_judge_conflict
+  //     (R2-B は psql で直接作成し、割当 API 側の拒否を検証する)
+  const defVenueId = psql("SELECT id FROM public.venues WHERE code='default';");
+  psql(`INSERT INTO public.matches (code, name, timeline, num_bouts, venue_id) VALUES ('R2-B', 'tl96別試合', 96, 3, '${defVenueId}');`);
+  r = await callAdmin("admin-set-match-judges", {
+    venue_code: "default", match_code: "R2-B", judge_ids: [judgeId],
+  });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.data));
+  assert.strictEqual(r.data.error, "same_timeline_judge_conflict");
+  assert.ok((r.data.conflicts || []).some((c) => c.other_match_code === "R2-1"), JSON.stringify(r.data));
+  log("assign same judge to another same-TL match -> 409 same_timeline_judge_conflict");
+
+  // 3e. 別タイムラインでも、担当審査員が審査中(R2-1 受付中)の試合は開始不可
+  psql(`INSERT INTO public.matches (code, name, timeline, num_bouts, venue_id) VALUES ('R2-C', 'tl95別試合', 95, 3, '${defVenueId}');`);
+  const r2cId = psql("SELECT id FROM public.matches WHERE code='R2-C';");
+  psql(`INSERT INTO public.expected_judges (match_id, judge_id, sort_order) VALUES ('${r2cId}', '${judgeId}', 1);`);
+  r = await callK("kuawase-sync-control", TOKEN, {
+    event_id: "r2-smc", device_id: "devR2", action: "SET_MATCH", match_code: "R2-C",
+  });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.data));
+  assert.strictEqual(r.data.error, "judge_busy_conflict");
+  assert.strictEqual(psql("SELECT epoch FROM public.state WHERE venue_id='" + defVenueId + "';"), "1", "state must be unchanged");
+  psql(`DELETE FROM public.expected_judges WHERE match_id='${r2cId}'; DELETE FROM public.matches WHERE code IN ('R2-B','R2-C');`);
+  log("judge busy in another accepting match -> SET_MATCH blocked (judge_busy_conflict)");
 
   // 4. 未提出のまま CONFIRM → 拒否
   r = await callK("kuawase-sync-control", TOKEN, {

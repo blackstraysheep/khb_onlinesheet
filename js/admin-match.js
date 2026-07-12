@@ -255,7 +255,18 @@
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!res.ok) {
+        if (data.error === 'duplicate_timeline') {
+          const d = data.detail || {};
+          throw new Error(`同じ会場のタイムライン ${d.timeline ?? '?'} には既に試合 ${d.other_match_code ?? ''} があります。タイムラインを変えてください`);
+        }
+        if (data.error === 'same_timeline_judge_conflict') {
+          const names = [...new Set((data.conflicts || []).map((c) => c.judge_name || c.judge_id))];
+          const others = [...new Set((data.conflicts || []).map((c) => c.other_match_code))];
+          throw new Error(`同一タイムラインの試合 (${others.join(', ')}) に ${names.join(', ')} が割り当て済みです。審査員かタイムラインを変えてください`);
+        }
+        throw new Error(data.error || res.statusText);
+      }
 
       // 審査員が選択されていれば担当を更新する（未選択なら変更しない）
       const judgeIds = getCheckedJudgeIds();
@@ -273,7 +284,13 @@
         });
         const jdata = await jr.json().catch(() => ({}));
         if (!jr.ok) {
-          showMsg('#saveMsg', `試合は保存しましたが審査員の割当に失敗: ${jdata.error || jr.statusText}`, true);
+          let reason = jdata.error || jr.statusText;
+          if (jdata.error === 'same_timeline_judge_conflict') {
+            const names = [...new Set((jdata.conflicts || []).map((c) => c.judge_name || c.judge_id))];
+            const others = [...new Set((jdata.conflicts || []).map((c) => c.other_match_code))];
+            reason = `同一タイムラインの試合 (${others.join(', ')}) に ${names.join(', ')} が割り当て済みです`;
+          }
+          showMsg('#saveMsg', `試合は保存しましたが審査員の割当に失敗: ${reason}`, true);
           refreshMatches();
           return;
         }
@@ -483,4 +500,13 @@
   $('#venueCode').addEventListener('input', updateCandidatePanel);
   $('#manualEntryToggle').addEventListener('change', updateCandidatePanel);
   refreshMatches();
+
+  // 一覧の自動更新(フォーカス時+60秒間隔。会場・試合・審査員の追加を Ctrl+R なしで反映)
+  const autoRefresh = () => {
+    if ($('#adminSecret').value.trim()) refreshMatches();
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') autoRefresh();
+  }, 60000);
 })();

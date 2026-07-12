@@ -5,6 +5,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
 import { timingSafeEqual } from "../_shared/secret.ts";
+import { findSameTimelineJudgeConflicts } from "../_shared/judge-conflicts.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -119,6 +120,27 @@ serve(async (req) => {
           return json({ error: "failed to insert match" }, corsHeaders, 500);
         }
         matchId = inserted.id as string;
+      }
+    }
+
+    // 4b. 同一タイムラインの他試合(全会場)に同じ審査員が割り当てられないよう事前チェック
+    {
+      const { data: matchRow } = await supabase
+        .from("matches")
+        .select("timeline")
+        .eq("id", matchId)
+        .maybeSingle();
+      const conflicts = await findSameTimelineJudgeConflicts({
+        supabase,
+        timeline: matchRow?.timeline ?? null,
+        judgeIds,
+        excludeMatchId: String(matchId),
+      });
+      if (conflicts.length > 0) {
+        return json({
+          error: "same_timeline_judge_conflict",
+          conflicts,
+        }, corsHeaders, 409);
       }
     }
 

@@ -275,4 +275,13 @@
   });
 
   refreshAll();
+
+  // 一覧の自動更新(フォーカス時+60秒間隔。最終接続時刻や別タブでの発行を反映)
+  const autoRefresh = () => {
+    if (getSecret()) refreshAll();
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') autoRefresh();
+  }, 60000);
 })();

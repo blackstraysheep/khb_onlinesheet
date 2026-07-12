@@ -423,6 +423,12 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.error === 'same_timeline_judge_conflict') {
+          const names = [...new Set((data.conflicts || []).map((c) => c.judge_name || c.judge_id))];
+          const others = [...new Set((data.conflicts || []).map((c) => c.other_match_code))];
+          showMsg('#assignMsg', `保存できません: 同一タイムラインの試合 (${others.join(', ')}) に ${names.join(', ')} が割り当て済みです`, 'err');
+          return;
+        }
         showMsg('#assignMsg', data.error || res.statusText, 'err');
         return;
       }
@@ -452,4 +458,13 @@
   $('#btnResetJudgeForm').addEventListener('click', resetJudgeForm);
   $('#btnRefresh').addEventListener('click', refreshAll);
   refreshAll();
+
+  // 一覧の自動更新(フォーカス時+60秒間隔。試合・審査員の追加を Ctrl+R なしで反映)
+  const autoRefresh = () => {
+    if ($('#adminSecret').value.trim()) refreshAll();
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') autoRefresh();
+  }, 60000);
 })();

@@ -49,6 +49,34 @@ async function populateVenues() {
   }
 }
 
+// 一覧の自動更新用: 会場・試合の選択肢を選択を保持したまま再取得する
+// (populateVenues は選択を先頭に戻すため、定期更新には使えない)。
+async function refreshLists() {
+  if (!hasAdminSecret() || !adminUiDom.venueSelect) return;
+  try {
+    const venues = await adminUiApi.fetchJson('venues', { select: 'id,code,name', order: 'code.asc' });
+    if (!venues.length) return;
+    const previous = adminUiDom.venueSelect.value;
+    adminUiDom.venueSelect.innerHTML = '';
+    venues.forEach(v => {
+      const opt = document.createElement('option');
+      opt.value = v.code;
+      opt.dataset.venueId = v.id;
+      opt.textContent = v.name ? `${v.code} (${v.name})` : v.code;
+      adminUiDom.venueSelect.appendChild(opt);
+    });
+    if (previous && venues.some(v => v.code === previous)) {
+      adminUiDom.venueSelect.value = previous;
+      await populateMatches(); // 試合の選択肢も更新(選択保持は populateMatches 側で行う)
+    } else {
+      adminUiDom.venueSelect.selectedIndex = 0;
+      await onVenueChange();
+    }
+  } catch (err) {
+    console.warn('refreshLists error', err);
+  }
+}
+
 async function onVenueChange() {
   if (!adminUiDom.venueSelect) return;
   const opt = adminUiDom.venueSelect.selectedOptions[0];
@@ -285,6 +313,7 @@ async function saveJudgeOrder() {
 
 window.KHBAdmin.ui = Object.assign(window.KHBAdmin.ui || {}, {
   populateVenues,
+  refreshLists,
   onVenueChange,
   populateMatches,
   onMatchChange,

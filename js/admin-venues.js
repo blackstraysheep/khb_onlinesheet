@@ -126,4 +126,16 @@
   });
 
   refreshVenueList();
+
+  // 一覧の自動更新(フォーカス時+60秒間隔)
+  const autoRefresh = () => {
+    if (getSecret()) {
+      refreshVenueList();
+      document.dispatchEvent(new CustomEvent('khb:venues-updated'));
+    }
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') autoRefresh();
+  }, 60000);
 })();
