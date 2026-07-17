@@ -2,16 +2,13 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
 import { sha256Hex, tokenLast4 } from "../_shared/token.ts";
 import { sanitizeText } from "../_shared/sanitize.ts";
 import { findSameTimelineJudgeConflicts } from "../_shared/judge-conflicts.ts";
+import { authorizeAdmin, canAccessVenue, resolveVenueCode } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-
-// ENV のシークレットは前後の空白を削っておく
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -135,20 +132,10 @@ serve(async (req) => {
     } = body ?? {};
     const tokenLength = normalizeTokenLength(token_length);
 
-    // 1. 管理用シークレット確認
-    if (!adminSecret) {
-      // ENV に何も入っていない場合はサーバ設定ミス
-      return json(
-        { error: "server misconfigured: ADMIN_SETUP_SECRET not set" },
-        500,
-      );
-    }
-
-    const clientSecret =
-      typeof admin_secret === "string" ? admin_secret.trim() : "";
-
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, 401);
+    // 1. 認可(マスタ or 会場管理トークン)
+    const auth = await authorizeAdmin(supabase, admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, auth.status);
     }
 
     let kuawaseRef: Record<string, string> | null | undefined;
@@ -171,14 +158,17 @@ serve(async (req) => {
     const numBouts = (typeof num_bouts === "number" && Number.isInteger(num_bouts) && num_bouts >= 1)
       ? num_bouts : 5;
 
-    // 2b. 会場を解決
-    const venueCode = (venue_code ?? "default").trim();
+    // 2b. 会場を解決(会場管理トークンは自会場のみ操作可)
+    const venueCode = resolveVenueCode(auth, venue_code);
     const { data: venueRow, error: venueErr } = await supabase
       .from("venues").select("id").eq("code", venueCode).maybeSingle();
     if (venueErr || !venueRow) {
       return json({ error: `venue not found: ${venueCode}` }, 404);
     }
     const venueId = venueRow.id as string;
+    if (!canAccessVenue(auth, venueId)) {
+      return json({ error: "forbidden_venue" }, 403);
+    }
 
     // 3. 対戦を取得 or 作成（code で一意とみなす）
     let match_id: string;
@@ -186,13 +176,19 @@ serve(async (req) => {
     {
       const { data: existing, error: selErr } = await supabase
         .from("matches")
-        .select("id, code, name")
+        .select("id, code, name, venue_id")
         .eq("code", match_code)
         .maybeSingle();
 
       if (selErr) {
         console.error("matches select error", selErr);
         return json({ error: "failed to select match" }, 500);
+      }
+
+      // 既存試合が他会場のものなら、会場管理トークンからは触れない
+      // (code は全会場で一意のため、他会場の試合を自会場へ付け替える事故を防ぐ)
+      if (existing && !canAccessVenue(auth, (existing as { venue_id?: string }).venue_id)) {
+        return json({ error: "forbidden_venue" }, 403);
       }
 
       // 同会場・同一タイムラインの試合は 1 つまで(進行の同一性を担保する。

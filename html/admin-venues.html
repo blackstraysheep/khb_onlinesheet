@@ -14,6 +14,41 @@
     <div class="venues-layout-left">
       <div class="card">
         <div class="card-header-row">
+          <h2 class="card-header">会場管理トークン（会場担当者用）</h2>
+          <button id="btnRefreshVenueTokens" class="btn-blue">一覧を更新</button>
+        </div>
+        <div class="small venue-token-note">
+          会場担当者にはマスタシークレットの代わりにこのトークンを配布します。各管理ページのシークレット欄にそのまま入力でき、その会場のデータのみ操作できます。発行・失効はマスタシークレットでのみ可能です。
+        </div>
+        <div class="row mb-8">
+          <div>
+            <label for="venueTokenVenueSelect">会場</label>
+            <select id="venueTokenVenueSelect" class="input-md"></select>
+          </div>
+          <div>
+            <label for="venueTokenLabel">ラベル (担当者名など)</label>
+            <input id="venueTokenLabel" placeholder="例: 会場A担当" class="input-md" />
+          </div>
+          <div>
+            <label for="venueTokenExpiresHours">有効期限 (時間)</label>
+            <input id="venueTokenExpiresHours" type="number" min="1" max="2160" value="168" class="input-md" style="width:100px" />
+          </div>
+          <div><label>&nbsp;</label><button id="btnIssueVenueToken" class="btn-green">発行</button></div>
+        </div>
+        <div class="msg" id="venueTokenIssueMsg"></div>
+        <div id="venueTokenIssuedBox"></div>
+
+        <div class="msg" id="venueTokenListMsg"></div>
+        <table>
+          <thead>
+            <tr><th>末尾4桁</th><th>ラベル</th><th>会場</th><th>期限</th><th>最終使用</th><th>状態</th><th>操作</th></tr>
+          </thead>
+          <tbody id="venueTokenListBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-header-row">
           <h2 class="card-header">KHB-Kuawase 連携トークン</h2>
           <button id="btnRefreshKuawaseTokens" class="btn-blue">一覧を更新</button>
         </div>
@@ -85,5 +120,6 @@
   <script src="../js/admin-secret-store.js"></script>
   <script src="../js/admin-venues.js"></script>
   <script src="../js/admin-kuawase-tokens.js"></script>
+  <script src="../js/admin-venue-tokens.js"></script>
 </body>
 </html>

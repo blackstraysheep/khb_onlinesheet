@@ -2,12 +2,11 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
 import { advanceBout } from "../_shared/confirm-bout.ts";
+import { authorizeAdmin, canAccessVenue, resolveVenueCode } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -39,30 +38,22 @@ serve(async (req) => {
       venue_code?: string;
     } | null;
 
-    const clientSecret =
-      typeof body?.admin_secret === "string"
-        ? body.admin_secret.trim()
-        : "";
-
-    if (!adminSecret) {
-      return json(
-        { error: "server misconfigured: ADMIN_SETUP_SECRET not set" },
-        corsHeaders,
-        500,
-      );
-    }
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
 
-    // 会場を解決
-    const venueCode = (body?.venue_code ?? "default").trim();
+    // 会場を解決(会場管理トークンは自会場のみ)
+    const venueCode = resolveVenueCode(auth, body?.venue_code);
     const { data: venueRow, error: venueErr } = await supabase
       .from("venues").select("id").eq("code", venueCode).maybeSingle();
     if (venueErr || !venueRow) {
       return json({ error: `venue not found: ${venueCode}` }, corsHeaders, 404);
     }
     const venueId = venueRow.id as string;
+    if (!canAccessVenue(auth, venueId)) {
+      return json({ error: "forbidden_venue" }, corsHeaders, 403);
+    }
 
     // E6 本体は共有モジュールへ委譲(num_bouts 超過ガード込み)
     const result = await advanceBout({
