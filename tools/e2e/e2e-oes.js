@@ -27,6 +27,17 @@ async function fetchWithRetry(url, options) {
   }
 }
 
+// 審査員端末と同じ条件(anon key のみ)で REST を読む。
+// RLS で弾かれた場合は 200 + 空配列が返る。
+async function selectAsAnon(table, query) {
+  const res = await fetchWithRetry(
+    `http://127.0.0.1:54321/rest/v1/${table}?${query}`,
+    { headers: { apikey: ANON, Authorization: `Bearer ${ANON}` } },
+  );
+  assert.strictEqual(res.status, 200, `${table} GET -> ${res.status}`);
+  return res.json();
+}
+
 // admin 系: verify_jwt=true なので anon key + 許可 Origin が必要
 async function callAdmin(fn, body) {
   const res = await fetchWithRetry(`${BASE}/${fn}`, {
@@ -227,6 +238,50 @@ async function main() {
   });
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   log("reveal red reported");
+
+  // 12b. 披講済みの句が公開テーブル revealed_haiku に写り、anon から読めること。
+  //      審査員端末はこの経路を Realtime 購読するので、anon で読めることまでが要件。
+  {
+    let rows = await selectAsAnon("revealed_haiku", "match_code=eq.E2E-1");
+    assert.strictEqual(rows.length, 1, "revealed_haiku の行が anon から見えない");
+    assert.strictEqual(
+      rows[0].red,
+      "夏の月ほのかに照らす",
+      "sanitize 済みの句が写っていない",
+    );
+    assert.strictEqual(rows[0].white, null, "未披講の側は null のはず");
+    assert.strictEqual(rows[0].slot, 1);
+    log("reveal mirrored to revealed_haiku and readable as anon");
+
+    // 露出を広げていないこと: 句の同居元は anon から読めないまま
+    const statusRows = await selectAsAnon("kuawase_sync_status", "select=*");
+    assert.strictEqual(
+      statusRows.length,
+      0,
+      "kuawase_sync_status が anon に露出している",
+    );
+    log("kuawase_sync_status still hidden from anon");
+
+    // 対戦が変わったら句はリセットされる(前の対戦の句が残らない)
+    r = await callKuawase("kuawase-sync-report", TOKEN, {
+      event_id: "e2e-10b",
+      device_id: "devA",
+      kind: "view",
+      match_code: "E2E-1",
+      slot: 2,
+      source_page: "2.html",
+    });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.data));
+    rows = await selectAsAnon("revealed_haiku", "match_code=eq.E2E-1");
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(
+      rows[0].red,
+      null,
+      "対戦が変わったら revealed_haiku の句はリセットされるべき",
+    );
+    assert.strictEqual(rows[0].slot, 2);
+    log("bout change -> revealed_haiku reset");
+  }
 
   // 13. 別端末(takeover なし)→ 409
   r = await callKuawase("kuawase-sync-connect", TOKEN, {

@@ -14,6 +14,7 @@ import { setCurrentMatch } from "../_shared/set-match.ts";
 import { advanceBout, confirmBout } from "../_shared/confirm-bout.ts";
 import { slotToEpoch } from "../_shared/bout.ts";
 import { sanitizeText } from "../_shared/sanitize.ts";
+import { clearRevealedHaiku } from "../_shared/revealed-haiku.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -430,6 +431,9 @@ serve(async (req) => {
         console.error("kuawase_sync_status upsert error (disconnect)", statusError);
         return json({ ok: false, error: "failed to disconnect" }, corsHeaders, 500);
       }
+
+      // 公開中の句を残さない(審査員画面の句エリアも消える)
+      await clearRevealedHaiku(supabase, venueId);
 
       await supabase.from("event_log").insert({
         event_type: "KUAWASE_DISCONNECT",
