@@ -1,0 +1,4 @@
+# Linux コンテナ内で実行されるスクリプトは必ず LF。
+# CRLF だと shebang が `/bin/sh\r` と解釈され "not found" で黙って失敗する。
+*.sh text eol=lf
+docker/docker-entrypoint.d/* text eol=lf

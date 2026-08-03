@@ -5,6 +5,9 @@
 supabase/.env.local
 supabase/functions/.env
 
+# 環境固有の設定（js/config.template.js から生成される。anon key を含むためコミットしない）
+/js/config.js
+
 # Local backups and archives
 backups/
 *.dump
