@@ -887,6 +887,17 @@ supabase db reset
 supabase functions serve
 ```
 
+### フロントエンド配信（docker-compose）
+
+`http://127.0.0.1:8080` は `http-server` ではなく、リポジトリ直下の `docker-compose.yml`（nginx イメージ、ビルド時に静的ファイルを COPY）で配信している。
+
+```bash
+docker compose up -d --build
+```
+
+- `js/config.js` はコンテナ起動時に `js/config.template.js` から `envsubst` で生成される（anon key はルート `.env` の `SUPABASE_ANON_KEY`）。
+- **html/js/css を変更した場合は `--build` 付きで再ビルドしないと反映されない**（イメージがビルド時点の内容を焼き込んでいるため、コンテナ再起動だけでは古いまま）。
+
 ### 環境変数
 
 | 変数 | ローカル値 |
