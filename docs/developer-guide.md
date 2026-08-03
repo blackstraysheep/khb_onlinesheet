@@ -644,14 +644,18 @@ function getSlot(epoch: number, numBouts: number): number {
 | `admin-venues.html` | 会場・連携設定（会場の作成・名称変更＋KHB-Kuawase 連携トークン管理） |
 | `judge.html` + `judge.css` | 審査員入力画面 |
 | `scoreboard.js` | OBS 用スコアボード共通ロジック（`reorderIdsForScoreboard`・`getBoutLabel`） |
+| `obs-scoreboard.js` | OBS スコアボードのデータ取得・Realtime 購読（横型・縦型で共用） |
 | `obs-scoreboard.html` | OBS スコアボード（横型） |
-| `obs-scoreboard-vertical.html` | OBS スコアボード（縦型） |
+| `obs-scoreboard-vertical.html` | OBS スコアボード（縦型）。`<body data-scoreboard-variant="vertical">` で縦型描画に切り替える |
 | `winnum_obs_overlay.html` | OBS 勝数オーバーレイ |
 | `snapshot_viewer.html` | 保存済み `match_snapshots.snapshot` JSON を縦型表示で確認するツール |
 
 ### 8.1.1 OBS スコアボードの Realtime 更新
 
 `obs-scoreboard.html` と `obs-scoreboard-vertical.html` は Supabase Realtime クライアントを読み込み、以下の変更を購読する。
+ロジックは両ページとも `js/obs-scoreboard.js` 1 本を共用し、レイアウトの違いは
+`<body data-scoreboard-variant="vertical">` の有無だけで分岐する（描画は `buildScoreboard` /
+`buildVerticalScoreboard` に委譲）。
 
 | テーブル | フィルタ | 用途 |
 |----------|----------|------|
