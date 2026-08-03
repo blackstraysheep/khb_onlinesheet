@@ -563,6 +563,74 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 - 審査員画面 (`judge.html`) → 5秒ポーリングで十分（自分の採点しか見ない）
 
+> **2026-08-03 追記: 上の「低優先度」は再検討が必要。**
+>
+> この判定は **UX の即時性だけ**を軸にしており、通信量・端末の電力・Edge Function の
+> 実行回数は考慮されていない。さらにこの記述は審査員画面への句表示（`d943880`）が
+> 入る**前**のもので、現状の負荷は当時の想定の 2 倍になっている。
+>
+> **現状の実測**: `judge.js` は 5 秒ごとに `loadMatchInfo()` を呼び、その中で
+> `match.code` があれば毎回 `fetchRevealedHaiku()` も呼ぶ。つまり試合中は
+> **5 秒ごとに Edge Function を 2 本**叩いている。
+>
+> | | 1 端末あたり |
+> |---|---|
+> | リクエスト | 2 回 / 5 秒 = **1,440 回/時** |
+> | 審査員 5 人 × 3 時間 | 約 **21,600 回**の Edge Function 実行 |
+>
+> Realtime 化してフォールバックを 30 秒に落とせば 240 回/時、同条件で約 3,600 回
+> （**約 1/6**）。効果が大きいのは電力よりも **API 実行回数（本番コスト・レート制限）**、
+> **反映遅延（受付開始/停止・対戦前進が最大 5 秒遅れる）**、**同時ポーリングの山**。
+> 電力については、審査員端末は採点中ずっと画面が点いているためディスプレイが主因であり、
+> かつ `judge.js` は既に `document.visibilityState === 'visible'` の間しかポーリング
+> しないので、体感の改善は限定的と見込まれる。
+>
+> **実装上の制約（重要）**:
+>
+> - `state` は anon の SELECT が `USING (true)` で開放済み、かつ publication 済みなので
+>   **マイグレーション不要で購読できる**。epoch / accepting / current_match の変化は
+>   これで検知でき、変化時だけ既存の `loadMatchInfo()` を呼べばよい。
+>   venue code → venue_id の解決は OBS と同じ手口（`venues` を 1 回引く）。
+> - ただし**披講済みの句は `state` では検知できない**。句は
+>   `kuawase_sync_status.last_view.reveal` にあり、このテーブルは RLS ポリシーが無い
+>   （= anon は deny all）うえ publication にも入っていない。理由は「§ 句が他の要素と
+>   別テーブルにある理由」を参照。
+> - 句の扱いは 3 案:
+>   1. **句だけ低頻度ポーリングを残す**（例 15 秒）。RLS を一切触らず最も簡単。披講の
+>      反映が最大 15 秒遅れる。
+>   2. **Realtime Broadcast** を Edge Function 側から送る。RLS を緩めずに即時化できるが
+>      送信側の実装が必要。
+>   3. `kuawase_sync_status` に anon SELECT ポリシーを足して publication に入れる。
+>      最短だが**接続端末 ID や kk の表示状態が anon に露出する**ため非推奨。
+>
+> 案 1（state は Realtime・句は 15 秒ポーリング）だけでもリクエストは半分以下になる。
+
+#### 句が他の要素と別テーブルにある理由
+
+審査員画面が読む要素のうち、句だけが `matches` や `submissions` ではなく
+`kuawase_sync_status.last_view.reveal`（venue 単位の jsonb）に入っている。これは意図的で、
+理由は 4 つ:
+
+1. **句は OES のマスタデータではない。** 役割分担は「Excel＝コンテンツのマスタ /
+   OES＝設定・進行・採点のマスタ / kk＝表示端末」。句は kk 側 Excel が正であり、
+   OES は永続的な持ち主ではない。
+2. **未披講の句を OES に置かない（漏洩対策）。** 句は事前インポートの対象から意図的に
+   外してある。披講の瞬間に kk から送られてくる方式なので、DB 上に「まだ公開して
+   いない句」が存在する時間そのものを作らない。
+3. **揮発データとして扱っている。** `last_view` は「今 kk が何を映しているか」の
+   スナップショットで、句はその表示状態の一部として運ばれてくるだけ。**恒久保存先は
+   E5 確定時に書かれる `match_snapshots.snapshot.haiku`** であり、live と durable で
+   置き場が分かれている（`_shared/confirm-bout.ts`、`kuawase-sync-report/index.ts` の
+   冒頭コメント参照）。
+4. **露出制御を 1 箇所に閉じる。** 句が複数テーブルに散ると admin / judge / snapshot
+   ごとに制御が要る。`judge-get-revealed-haiku` は「唯一の審査員向け読取口」として
+   `kuawase_sync_status` のみを参照し、句を含みうる `kuawase_candidates` 等には
+   一切触れない（同ファイルのコメントに明記）。
+
+粒度の観点でも、句は「試合 × 対戦(slot) × 紅白」の軸で、試合単位の `matches` には
+カラム化できず、`submissions`（審査員 × 対戦）とも軸が違う。恒久価値は snapshot 側に
+あるため、専用テーブルは設けていない。
+
 ---
 
 ### 実装ステップ
@@ -572,18 +640,32 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 1. ✅ `obs-scoreboard.js` でRealtime購読を実装
 2. ✅ `obs-scoreboard-vertical.js` でRealtime購読を実装
 3. ✅ DB側のRealtime publication設定マイグレーションを追加
-4. ローカル環境で挙動テスト
-5. 本番環境で試験運用
+4. ✅ ローカル環境で挙動テスト（2026-08-03。publication に 4 テーブルが入っていること、
+   WS が 101 で確立すること、購読成立でフォールバックが 15 秒間隔に落ちることを確認）
+5. 本番環境で試験運用（`supabase db push` で `20260708000002` を適用し、本番 OBS で同じ確認）
 
 #### Phase 2: 管理画面
 
 1. `admin-core.js` でRealtime購読を実装
 2. 複数の管理者が同時に操作する場合のテスト
 
+> 注: 管理画面のデータは `admin-select` **Edge Function 経由**で読んでおり、anon の
+> postgres_changes とは経路が別。実装形は「Realtime で通知だけ受けて既存の `loadData()`
+> を叩く」（OBS と同じパターン）になる。また `submissions` / `matches` の anon SELECT
+> ポリシーは「表示中かつ現在試合」に限定されているため、**スコアボード非表示中は通知が
+> 来ない**。ポーリング併用は必須。
+
 #### Phase 3: その他の画面
 
-1. `winnum-obs-overlay.js`
+1. `winnum-obs-overlay.js` — 2 秒ポーリングで `state` の `red_wins` / `white_wins` のみを
+   読む最も単純な構造。OBS の `state` 購読をほぼそのまま流用できる。ただし
+   `winnum_obs_overlay.html` は現在 `supabase-js` を読み込んでいないので script タグの追加が要る
 2. `snapshot_viewer.js`（必要に応じて）
+
+#### Phase 4: 審査員画面（要検討）
+
+上の「低優先度の箇所」への 2026-08-03 追記を参照。リクエスト数で見れば削減効果は最大
+（端末数 × 2 req/5 秒）だが、句の扱いに設計判断が 1 つ必要。
 
 ---
 
