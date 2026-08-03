@@ -666,6 +666,36 @@ function getSlot(epoch: number, numBouts: number): number {
 
 Realtime が使えない場合も既存の REST 再取得で動作する。購読成立後はフォールバックポーリングを低頻度化し、切断・エラー時は通常ポーリングに戻る。
 
+### 8.1.2 審査員画面の披講句 Realtime 更新
+
+`judge.html` は披講済みの句を `revealed_haiku` テーブルの Realtime 購読で即時反映する
+（`match_code` で絞り込む。`matches.code` は全体で UNIQUE なので他会場の句は流れてこない）。
+
+句だけ専用テーブルを設けている理由は、live な置き場である `kuawase_sync_status.last_view`
+には `source_device_id` や kk の表示状態が同居しており、Realtime の `postgres_changes` が
+**anon 権限で RLS を評価する**（審査員トークンを解釈できない）以上、句のために開くと行ごと
+露出してしまうため。`revealed_haiku` は「披講済み＝会場で既に公開された情報」だけを持ち、
+venue ごとに 1 行しか保持しない（対戦・試合が変わると `red` / `white` は null にリセット、
+連携解除時は行ごと削除）。恒久保存は従来どおり `match_snapshots.snapshot.haiku`。
+
+`judge-get-revealed-haiku` は廃止せず、次の 2 つの役割で残している。
+
+1. 連携会場かどうか（`integrated`）の判定。これは `kuawase_sync_status.enabled` 由来で
+   anon からは読めないため、Edge Function 経由でしか取得できない
+2. Realtime が使えない環境・購読確立前のフォールバック
+
+購読が成立している間、句のポーリング間隔は 5 秒から 60 秒に落ちる（試合が変わったときは
+間隔に関わらず即取得する）。
+
+あわせて `state`（epoch / accepting / 現在試合）も `venue_id` で絞って購読し、変化時だけ
+`loadMatchInfo()` を呼ぶ。`state` は anon SELECT が `USING (true)` で開いており publication
+にも入っているため、マイグレーションは不要。venue_id は info レスポンスの venue コードから
+1 回だけ解決してキャッシュする。購読成立中は info のポーリングも 5 秒 → 20 秒に落ちる。
+
+**ポーリングは購読が成立していても止めない。** Realtime は会場ネットワークやプロキシで
+WebSocket が塞がれることがあり、購読が黙って切れた場合にポーリングが無いと画面が
+古いまま復帰しない。購読状態に応じて間隔を変えるだけに留めている（OBS スコアボードも同じ方針）。
+
 ### 8.2 config.js
 
 ```javascript
@@ -840,6 +870,7 @@ function updateFlagsAuto() {
 | `20260306000003_matches_venue_id.sql` | `matches.venue_id` 追加（NOT NULL, FK） |
 | `20260306000004_access_tokens_select_policy.sql` | `access_tokens` の anon SELECT ポリシー追加 |
 | `20260708000002_enable_obs_realtime.sql` | OBS用に `state` / `submissions` / `matches` / `expected_judges` を Realtime 対象化 |
+| `20260803000001_revealed_haiku.sql` | 披講済みの句を審査員端末へ配信する公開テーブル `revealed_haiku` を追加（anon SELECT 可・Realtime 対象） |
 
 ---
 

@@ -236,6 +236,138 @@
     if (haikuWhiteText) haikuWhiteText.textContent = (typeof reveal.white === 'string' && reveal.white) ? stripBr(reveal.white) : HAIKU_WAITING_TEXT;
   }
 
+  // 披講済みの句は revealed_haiku テーブル(anon SELECT 可・publication 済み)を
+  // Realtime 購読して即時反映する。Edge Function 側の取得は
+  //   1. 連携会場かどうか(integrated)の判定
+  //   2. Realtime が使えない/確立前のフォールバック
+  // のために残す。購読が成立している間はポーリング間隔を大きく落とす。
+  let realtimeClient = null;
+  let haikuChannel = null;
+  let haikuChannelCode = null;
+  let haikuRealtimeAvailable = false;
+  let lastHaikuFetchAt = 0;
+  let lastHaikuMatchCode = null;
+
+  function getRealtimeClient() {
+    if (realtimeClient) return realtimeClient;
+    const factory = window.supabase && window.supabase.createClient;
+    if (!factory || !CONFIG.SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+    realtimeClient = factory(CONFIG.SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    return realtimeClient;
+  }
+
+  function unsubscribeRevealedHaiku() {
+    if (realtimeClient && haikuChannel) realtimeClient.removeChannel(haikuChannel);
+    haikuChannel = null;
+    haikuChannelCode = null;
+    haikuRealtimeAvailable = false;
+  }
+
+  function subscribeRevealedHaiku(matchCode) {
+    if (!matchCode || haikuChannelCode === matchCode) return;
+    const client = getRealtimeClient();
+    if (!client) return; // supabase-js 未読込 → ポーリングのみで動作する
+    unsubscribeRevealedHaiku();
+    haikuChannelCode = matchCode;
+
+    // matches.code は全体で UNIQUE なので、この絞り込みで他会場の句は流れてこない。
+    haikuChannel = client
+      .channel(`judge-haiku-${matchCode}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'revealed_haiku',
+        filter: `match_code=eq.${matchCode}`,
+      }, (payload) => {
+        // DELETE(連携解除)では new が空 → 「披講待ち」に戻す
+        const row = (payload && payload.new && payload.new.match_code) ? payload.new : null;
+        applyRevealedHaiku({
+          integrated: true,
+          reveal: row ? { red: row.red, white: row.white } : {},
+        });
+      })
+      .subscribe((status, err) => {
+        if (status === 'SUBSCRIBED') {
+          haikuRealtimeAvailable = true;
+          return;
+        }
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          console.warn('Realtime revealed_haiku status:', status, err || '');
+          haikuRealtimeAvailable = false;
+        }
+      });
+  }
+
+  // state(epoch / accepting / 現在試合)の変更も購読して、変化時だけ
+  // loadMatchInfo() を呼ぶ。state は anon SELECT が開いており publication 済みなので
+  // マイグレーションは不要。venue_id は venue コードから 1 回だけ解決してキャッシュする。
+  let stateChannel = null;
+  let stateChannelVenueId = null;
+  let stateRealtimeAvailable = false;
+  let venueIdByCode = {};
+  let lastInfoLoadAt = 0;
+  let stateReloadTimer = null;
+
+  async function resolveVenueId(venueCode) {
+    if (!venueCode || !CONFIG.SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+    if (venueIdByCode[venueCode] !== undefined) return venueIdByCode[venueCode];
+    try {
+      const url = `${CONFIG.SUPABASE_URL}/rest/v1/venues?select=id&code=eq.${encodeURIComponent(venueCode)}`;
+      const res = await fetch(url, {
+        headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY },
+      });
+      if (!res.ok) return null;
+      const rows = await res.json();
+      venueIdByCode[venueCode] = rows[0]?.id || null;
+      return venueIdByCode[venueCode];
+    } catch (err) {
+      console.error('resolveVenueId error', err);
+      return null;
+    }
+  }
+
+  async function subscribeState(venueCode) {
+    const client = getRealtimeClient();
+    if (!client || !venueCode) return;
+    const venueId = await resolveVenueId(venueCode);
+    if (!venueId || stateChannelVenueId === venueId) return;
+
+    if (stateChannel) client.removeChannel(stateChannel);
+    stateChannelVenueId = venueId;
+    stateChannel = client
+      .channel(`judge-state-${venueId}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'state',
+        filter: `venue_id=eq.${venueId}`,
+      }, () => {
+        // 短時間に複数回届くことがあるのでまとめて 1 回だけ取得する
+        window.clearTimeout(stateReloadTimer);
+        stateReloadTimer = window.setTimeout(() => loadMatchInfo(), 150);
+      })
+      .subscribe((status, err) => {
+        if (status === 'SUBSCRIBED') {
+          stateRealtimeAvailable = true;
+          return;
+        }
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          console.warn('Realtime state status:', status, err || '');
+          stateRealtimeAvailable = false;
+        }
+      });
+  }
+
+  // 句の取得が必要かどうか。試合が変わった時は必ず取得し、それ以外は
+  // 購読成立中なら 60 秒・未成立なら 5 秒の間隔でのみ取得する。
+  function shouldFetchHaiku(matchCode) {
+    if (matchCode !== lastHaikuMatchCode) return true;
+    const intervalMs = haikuRealtimeAvailable ? 60000 : 5000;
+    return Date.now() - lastHaikuFetchAt >= intervalMs;
+  }
+
   async function fetchRevealedHaiku(matchCode) {
     if (!HAIKU_FUNCTION_URL || !SUPABASE_ANON_KEY || !matchCode) {
       hideHaikuArea();
@@ -267,13 +399,22 @@
         return;
       }
 
+      lastHaikuMatchCode = matchCode;
+      lastHaikuFetchAt = Date.now();
       applyRevealedHaiku(data);
+
+      if (data.integrated === true) {
+        subscribeRevealedHaiku(matchCode);
+      } else {
+        unsubscribeRevealedHaiku();
+      }
     } catch (err) {
       console.error('fetchRevealedHaiku error', err);
     }
   }
 
   async function loadMatchInfo() {
+    lastInfoLoadAt = Date.now();
     const token = getToken();
     const labelEl = document.getElementById('match-label');
     if (labelEl) labelEl.classList.remove('text-error');
@@ -331,9 +472,13 @@
       const multipleVenues = data.multiple_venues || false;
       const newMatchId = match.id || null;
 
+      if (venue && venue.code) subscribeState(venue.code);
+
       if (match.code) {
-        fetchRevealedHaiku(match.code);
+        if (shouldFetchHaiku(match.code)) fetchRevealedHaiku(match.code);
       } else {
+        unsubscribeRevealedHaiku();
+        lastHaikuMatchCode = null;
         hideHaikuArea();
       }
 
@@ -586,9 +731,14 @@
   updateFlagsAuto();
   loadMatchInfo();
 
+  // フォールバックのポーリング。state の購読が成立している間は 20 秒、
+  // 未成立(Realtime 不可・切断中)なら従来どおり 5 秒で回す。
+  // Realtime が使えない環境でも従来と同じ挙動になるよう、購読は「補助」であって
+  // ポーリングを置き換えるものではない。
   setInterval(() => {
-    if (document.visibilityState === 'visible') {
-      loadMatchInfo();
-    }
-  }, 5000);
+    if (document.visibilityState !== 'visible') return;
+    const intervalMs = stateRealtimeAvailable ? 20000 : 5000;
+    if (Date.now() - lastInfoLoadAt < intervalMs) return;
+    loadMatchInfo();
+  }, 1000);
 })();

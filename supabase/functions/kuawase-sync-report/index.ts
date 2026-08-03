@@ -16,6 +16,7 @@ import { authorizeKuawaseSync, isAllowedKuawaseOrigin } from "../_shared/kuawase
 import { sanitizeText } from "../_shared/sanitize.ts";
 import { slotToEpoch } from "../_shared/bout.ts";
 import { sha256Hex } from "../_shared/token.ts";
+import { mirrorRevealedHaiku } from "../_shared/revealed-haiku.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -257,6 +258,13 @@ serve(async (req) => {
       console.error("kuawase_sync_status upsert error", statusError);
       return json({ ok: false, error: "failed to update sync status" }, corsHeaders, 500);
     }
+
+    // 披講済みの句だけを公開テーブル revealed_haiku に写す。
+    // 審査員端末はこちらを Realtime で購読する（kuawase_sync_status は anon deny all で
+    // 購読できないため。詳細は 20260803000001_revealed_haiku.sql のコメント参照）。
+    // 連携が無効な会場では行を残さない = 審査員画面に句エリアを出さない。
+    const syncEnabled = statusRow ? statusRow.enabled : true;
+    await mirrorRevealedHaiku(supabase, venueId, syncEnabled, nextView, nowIso);
 
     await supabase
       .from("kuawase_sync_tokens")
