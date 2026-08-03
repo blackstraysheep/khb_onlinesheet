@@ -24,6 +24,7 @@ node tools/e2e/e2e-phase3.js         # CONFIRM_AND_ADVANCE(E5+E6)・DISCONNECT(�
 node tools/e2e/e2e-judge-haiku.js    # 審査員向け披講済み句 API(自己完結)
 node tools/e2e/e2e-round2.js         # CONFIRM/ADVANCE 個別・final_bout ガード・get-scores・
                                      # report の enabled・delete-match・<br> sanitize(自己完結、R2-1 を作成)
+node tools/e2e/e2e-venue-admin.js    # 会場管理トークン(スコープ強制・master専用操作)(自己完結)
 ```
 
 - ローカル edge runtime のホットリロードによる一過性 502 は自動リトライする。

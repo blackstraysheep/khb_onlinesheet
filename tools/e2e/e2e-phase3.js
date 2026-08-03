@@ -46,7 +46,7 @@ const log = (msg, extra = "") => console.log(`[p3-${String(++step).padStart(2, "
 async function main() {
   // 0. クリーンアップ(token は自分の label のみ消す。手動テスト用 token を巻き込まない)
   psql(`DELETE FROM public.kuawase_sync_tokens WHERE label='p3';
-        DELETE FROM public.kuawase_sync_status;
+        DELETE FROM public.kuawase_sync_status WHERE venue_id=(SELECT id FROM public.venues WHERE code='default');
         DELETE FROM public.kuawase_candidates;
         UPDATE public.state SET current_match_id=NULL WHERE current_match_id IN (SELECT id FROM public.matches WHERE code='P3-1');
         DELETE FROM public.event_log WHERE match_id IN (SELECT id FROM public.matches WHERE code='P3-1');
@@ -165,7 +165,7 @@ async function main() {
   // 10. DISCONNECT → enabled=false
   r = await callK("kuawase-sync-control", TOKEN, { event_id: "p3-dc", device_id: "devP3", action: "DISCONNECT" });
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
-  assert.strictEqual(psql("SELECT enabled FROM public.kuawase_sync_status;"), "f");
+  assert.strictEqual(psql("SELECT enabled FROM public.kuawase_sync_status WHERE venue_id=(SELECT id FROM public.venues WHERE code='default');"), "f");
   log("DISCONNECT -> enabled=false in DB");
 
   // 11. 互換確認: secret 版 E5(refactor 後)も従来通り動く

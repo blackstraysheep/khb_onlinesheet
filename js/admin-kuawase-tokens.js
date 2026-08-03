@@ -2,7 +2,7 @@
 // admin-kuawase-tokens.js — KHB-Kuawase 連携トークン管理（発行・一覧・失効）
 // ============================
 // 自己完結モジュール。以下の DOM がある管理ページに読み込むと動く
-// （現在は試合管理ページ admin-match.html）:
+// （現在は会場・連携設定ページ admin-venues.html）:
 //   #adminSecret #kuawaseVenueSelect #kuawaseTokenLabel #kuawaseExpiresHours
 //   #btnIssueKuawaseToken #btnRefreshKuawaseTokens
 //   #kuawaseIssueMsg #kuawaseIssuedTokenBox #kuawaseTokenListMsg #kuawaseTokenListBody
@@ -15,6 +15,7 @@
   const ADMIN_ISSUE_KUAWASE_TOKEN_URL = SUPABASE_URL + '/functions/v1/admin-issue-kuawase-token';
   const ADMIN_LIST_KUAWASE_TOKENS_URL = SUPABASE_URL + '/functions/v1/admin-list-kuawase-tokens';
   const ADMIN_REVOKE_KUAWASE_TOKEN_URL = SUPABASE_URL + '/functions/v1/admin-revoke-kuawase-token';
+  const ADMIN_DELETE_KUAWASE_TOKEN_URL = SUPABASE_URL + '/functions/v1/admin-delete-kuawase-token';
   const ADMIN_SELECT_URL = SUPABASE_URL + '/functions/v1/admin-select';
 
   const headers = {
@@ -119,6 +120,7 @@
         <td>
           <span class="action-links">
             <span class="link" data-action="revoke-kuawase-token">失効</span>
+            <span class="link link-delete" data-action="delete-kuawase-token">削除</span>
           </span>
         </td>
       `;
@@ -130,6 +132,8 @@
       } else {
         revokeLink.addEventListener('click', () => revokeToken(t));
       }
+      tr.querySelector('[data-action="delete-kuawase-token"]')
+        .addEventListener('click', () => deleteToken(t));
       tbody.appendChild(tr);
     }
   }
@@ -256,6 +260,34 @@
     }
   }
 
+  // トークンの完全削除(一覧からも消える)。有効なトークンも即時無効化される。
+  async function deleteToken(t) {
+    const secret = getSecret();
+    if (!secret) return showMsg('#kuawaseTokenListMsg', '管理用シークレットを入力', 'err');
+
+    const label = t.label ? `「${t.label}」` : '';
+    const activeNote = t.revoked_at ? '' : '\nこのトークンはまだ有効です。削除すると接続中の端末は即座に使えなくなります。';
+    const ok = window.confirm(`会場 ${t.venue_code || ''} の連携トークン${label}(...${t.token_last4}) を一覧から完全に削除します。${activeNote}\nよろしいですか？`);
+    if (!ok) return;
+
+    try {
+      const res = await fetch(ADMIN_DELETE_KUAWASE_TOKEN_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ admin_secret: secret, token_hash: t.token_hash }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showMsg('#kuawaseTokenListMsg', data.error || res.statusText, 'err');
+        return;
+      }
+      showMsg('#kuawaseTokenListMsg', `削除しました (...${t.token_last4})`, 'ok');
+      await refreshTokens();
+    } catch (e) {
+      showMsg('#kuawaseTokenListMsg', e.message, 'err');
+    }
+  }
+
   async function refreshAll() {
     await refreshVenues();
     await refreshTokens();
@@ -263,6 +295,9 @@
 
   $('#btnIssueKuawaseToken')?.addEventListener('click', issueToken);
   $('#btnRefreshKuawaseTokens')?.addEventListener('click', refreshAll);
+
+  // 会場カード(admin-venues.js)で会場を保存したら、会場プルダウンにも反映する
+  document.addEventListener('khb:venues-updated', refreshVenues);
 
   // シークレット入力(復元含む)後に一覧を読めるよう、変更時にも更新する
   let reloadTimer = null;
@@ -272,4 +307,13 @@
   });
 
   refreshAll();
+
+  // 一覧の自動更新(フォーカス時+60秒間隔。最終接続時刻や別タブでの発行を反映)
+  const autoRefresh = () => {
+    if (getSecret()) refreshAll();
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') autoRefresh();
+  }, 60000);
 })();

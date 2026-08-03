@@ -8,7 +8,6 @@
   const ADMIN_LIST_MATCHES_URL = SUPABASE_URL + '/functions/v1/admin-list-matches';
   const ADMIN_SELECT_URL = SUPABASE_URL + '/functions/v1/admin-select';
   const ADMIN_DELETE_MATCH_URL = SUPABASE_URL + '/functions/v1/admin-delete-match';
-  const ADMIN_UPSERT_VENUE_URL = SUPABASE_URL + '/functions/v1/admin-upsert-venue';
 
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     throw new Error('設定ファイル(config.js)の読み込みに失敗しました。');
@@ -184,31 +183,6 @@
     }
   }
 
-  // 会場の作成・名称変更(state 行もサーバ側で自動作成される)
-  $('#btnSaveVenue')?.addEventListener('click', async () => {
-    const secret = $('#adminSecret').value.trim();
-    const code = $('#newVenueCode').value.trim();
-    const name = $('#newVenueName').value.trim();
-    if (!secret) return showMsg('#venueMsg', '管理用シークレットを入力', true);
-    if (!code) return showMsg('#venueMsg', '会場コードを入力（半角英数字・ハイフン・アンダースコア）', true);
-    if (!name) return showMsg('#venueMsg', '会場名を入力', true);
-
-    try {
-      const res = await fetch(ADMIN_UPSERT_VENUE_URL, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ admin_secret: secret, venue_code: code, venue_name: name }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) throw new Error(data.error || res.statusText);
-      showMsg('#venueMsg', `${data.created ? '会場を作成しました' : '会場名を更新しました'}: ${data.venue.code}（${data.venue.name}）`, false);
-      $('#venueCode').value = data.venue.code;
-      await refreshMatches();
-    } catch (e) {
-      showMsg('#venueMsg', '会場の保存に失敗しました: ' + e.message, true);
-    }
-  });
-
   $('#btnSaveMatch').addEventListener('click', async () => {
     const secret = $('#adminSecret').value.trim();
     const matchCode = $('#matchCode').value.trim();
@@ -281,7 +255,18 @@
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!res.ok) {
+        if (data.error === 'duplicate_timeline') {
+          const d = data.detail || {};
+          throw new Error(`同じ会場のタイムライン ${d.timeline ?? '?'} には既に試合 ${d.other_match_code ?? ''} があります。タイムラインを変えてください`);
+        }
+        if (data.error === 'same_timeline_judge_conflict') {
+          const names = [...new Set((data.conflicts || []).map((c) => c.judge_name || c.judge_id))];
+          const others = [...new Set((data.conflicts || []).map((c) => c.other_match_code))];
+          throw new Error(`同一タイムラインの試合 (${others.join(', ')}) に ${names.join(', ')} が割り当て済みです。審査員かタイムラインを変えてください`);
+        }
+        throw new Error(data.error || res.statusText);
+      }
 
       // 審査員が選択されていれば担当を更新する（未選択なら変更しない）
       const judgeIds = getCheckedJudgeIds();
@@ -299,7 +284,13 @@
         });
         const jdata = await jr.json().catch(() => ({}));
         if (!jr.ok) {
-          showMsg('#saveMsg', `試合は保存しましたが審査員の割当に失敗: ${jdata.error || jr.statusText}`, true);
+          let reason = jdata.error || jr.statusText;
+          if (jdata.error === 'same_timeline_judge_conflict') {
+            const names = [...new Set((jdata.conflicts || []).map((c) => c.judge_name || c.judge_id))];
+            const others = [...new Set((jdata.conflicts || []).map((c) => c.other_match_code))];
+            reason = `同一タイムラインの試合 (${others.join(', ')}) に ${names.join(', ')} が割り当て済みです`;
+          }
+          showMsg('#saveMsg', `試合は保存しましたが審査員の割当に失敗: ${reason}`, true);
           refreshMatches();
           return;
         }
@@ -509,4 +500,13 @@
   $('#venueCode').addEventListener('input', updateCandidatePanel);
   $('#manualEntryToggle').addEventListener('change', updateCandidatePanel);
   refreshMatches();
+
+  // 一覧の自動更新(フォーカス時+60秒間隔。会場・試合・審査員の追加を Ctrl+R なしで反映)
+  const autoRefresh = () => {
+    if ($('#adminSecret').value.trim()) refreshMatches();
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') autoRefresh();
+  }, 60000);
 })();

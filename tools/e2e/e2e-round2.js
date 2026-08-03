@@ -51,7 +51,7 @@ const log = (msg, extra = "") => console.log(`[r2-${String(++step).padStart(2, "
 async function main() {
   // 0. クリーンアップ(token は自分の label のみ消す。手動テスト用 token を巻き込まない)
   psql(`DELETE FROM public.kuawase_sync_tokens WHERE label='r2';
-        DELETE FROM public.kuawase_sync_status;
+        DELETE FROM public.kuawase_sync_status WHERE venue_id=(SELECT id FROM public.venues WHERE code='default');
         DELETE FROM public.kuawase_candidates;
         UPDATE public.state SET current_match_id=NULL WHERE current_match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
         DELETE FROM public.event_log WHERE match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
@@ -59,7 +59,8 @@ async function main() {
         DELETE FROM public.submissions WHERE match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
         DELETE FROM public.expected_judges WHERE match_id IN (SELECT id FROM public.matches WHERE code='R2-1');
         DELETE FROM public.event_log WHERE event_type='ADMIN_DELETE_MATCH' AND detail->>'match_code'='R2-1';
-        DELETE FROM public.matches WHERE code='R2-1';`);
+        DELETE FROM public.expected_judges WHERE match_id IN (SELECT id FROM public.matches WHERE code IN ('R2-B','R2-C','R2-DUP'));
+        DELETE FROM public.matches WHERE code IN ('R2-1','R2-B','R2-C','R2-DUP');`);
   log("cleanup done");
 
   // 1. token + 試合(3番勝負、審査員1名)。試合名に <br> と不許可タグを混ぜる
@@ -70,7 +71,7 @@ async function main() {
   r = await callAdmin("admin-setup-match", {
     venue_code: "default", match_code: "R2-1",
     match_name: "R2決勝<br>第一試合<b>x</b>",
-    timeline: 99, num_bouts: 3,
+    timeline: 96, num_bouts: 3,
     red_team_name: "紅組", white_team_name: "白組",
     judges: [{ name: "R2審査員" }],
   });
@@ -120,7 +121,9 @@ async function main() {
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   assert.strictEqual(r.data.enabled, true, JSON.stringify(r.data));
   assert.ok(!(r.data.warnings || []).some((w) => w.code === "MATCH_CONFIG_CHANGED"), JSON.stringify(r.data.warnings));
-  log("report -> enabled=true, no config-changed warning");
+  const fp1 = r.data.presets_fingerprint;
+  assert.ok(typeof fp1 === "string" && fp1.length > 0, "report must include presets_fingerprint");
+  log("report -> enabled=true, fingerprint present, no config-changed warning");
 
   // 3b. OES 側で試合を編集(チーム名変更)→ MATCH_CONFIG_CHANGED 警告
   psql(`UPDATE public.matches SET red_team_name='紅組改' WHERE id='${matchId}';`);
@@ -130,8 +133,42 @@ async function main() {
   });
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   assert.ok((r.data.warnings || []).some((w) => w.code === "MATCH_CONFIG_CHANGED"), JSON.stringify(r.data.warnings));
+  assert.notStrictEqual(r.data.presets_fingerprint, fp1, "fingerprint must change when a match is edited");
   psql(`UPDATE public.matches SET red_team_name='紅組' WHERE id='${matchId}';`);
-  log("edit match on OES -> MATCH_CONFIG_CHANGED warning");
+  log("edit match on OES -> MATCH_CONFIG_CHANGED warning + fingerprint changed");
+
+  // 3c. 同会場・同一タイムラインの試合作成 → 409 duplicate_timeline
+  r = await callAdmin("admin-setup-match", {
+    venue_code: "default", match_code: "R2-DUP", match_name: "重複TL", timeline: 96, num_bouts: 3,
+  });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.data));
+  assert.strictEqual(r.data.error, "duplicate_timeline");
+  log("same venue + same timeline -> 409 duplicate_timeline");
+
+  // 3d. 同一タイムラインの他試合に同一審査員の割当 → 409 same_timeline_judge_conflict
+  //     (R2-B は psql で直接作成し、割当 API 側の拒否を検証する)
+  const defVenueId = psql("SELECT id FROM public.venues WHERE code='default';");
+  psql(`INSERT INTO public.matches (code, name, timeline, num_bouts, venue_id) VALUES ('R2-B', 'tl96別試合', 96, 3, '${defVenueId}');`);
+  r = await callAdmin("admin-set-match-judges", {
+    venue_code: "default", match_code: "R2-B", judge_ids: [judgeId],
+  });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.data));
+  assert.strictEqual(r.data.error, "same_timeline_judge_conflict");
+  assert.ok((r.data.conflicts || []).some((c) => c.other_match_code === "R2-1"), JSON.stringify(r.data));
+  log("assign same judge to another same-TL match -> 409 same_timeline_judge_conflict");
+
+  // 3e. 別タイムラインでも、担当審査員が審査中(R2-1 受付中)の試合は開始不可
+  psql(`INSERT INTO public.matches (code, name, timeline, num_bouts, venue_id) VALUES ('R2-C', 'tl95別試合', 95, 3, '${defVenueId}');`);
+  const r2cId = psql("SELECT id FROM public.matches WHERE code='R2-C';");
+  psql(`INSERT INTO public.expected_judges (match_id, judge_id, sort_order) VALUES ('${r2cId}', '${judgeId}', 1);`);
+  r = await callK("kuawase-sync-control", TOKEN, {
+    event_id: "r2-smc", device_id: "devR2", action: "SET_MATCH", match_code: "R2-C",
+  });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.data));
+  assert.strictEqual(r.data.error, "judge_busy_conflict");
+  assert.strictEqual(psql("SELECT epoch FROM public.state WHERE venue_id='" + defVenueId + "';"), "1", "state must be unchanged");
+  psql(`DELETE FROM public.expected_judges WHERE match_id='${r2cId}'; DELETE FROM public.matches WHERE code IN ('R2-B','R2-C');`);
+  log("judge busy in another accepting match -> SET_MATCH blocked (judge_busy_conflict)");
 
   // 4. 未提出のまま CONFIRM → 拒否
   r = await callK("kuawase-sync-control", TOKEN, {
@@ -215,7 +252,7 @@ async function main() {
   });
   assert.strictEqual(r.status, 200, JSON.stringify(r.data));
   assert.strictEqual(r.data.enabled, false, JSON.stringify(r.data));
-  assert.strictEqual(psql("SELECT enabled FROM public.kuawase_sync_status;"), "f", "report must not re-enable");
+  assert.strictEqual(psql(`SELECT enabled FROM public.kuawase_sync_status WHERE venue_id='${defVenueId}';`), "f", "report must not re-enable");
   log("admin disable -> report returns enabled=false (and stays disabled)");
 
   // 11. 進行中の試合の削除 → 409、current 解除後 → 削除成功
@@ -263,8 +300,28 @@ async function main() {
   assert.strictEqual(psql(`SELECT count(*) FROM public.access_tokens WHERE judge_id='${r2JudgeId}';`), "0");
   log("delete-judge: 409 while assigned, then deleted with tokens");
 
+  // 14. 失効・期限切れトークンは 7 日経過で一覧取得時に自動掃除される
+  psql(`INSERT INTO public.kuawase_sync_tokens (token_hash, token_last4, venue_id, label, created_at, expires_at) VALUES ('deadhash-r2', 'dead', '${defVenueId}', 'r2-dead', now() - interval '10 days', now() - interval '9 days');`);
+  r = await callAdmin("admin-list-kuawase-tokens", {});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.data));
+  assert.ok(!(r.data.tokens || []).some((t) => t.token_last4 === "dead"), "old expired token must be purged");
+  assert.strictEqual(psql("SELECT count(*) FROM public.kuawase_sync_tokens WHERE token_hash='deadhash-r2';"), "0");
+  log("dead token older than 7 days -> purged on list");
+
+  // 15. トークンの手動削除(admin-delete-kuawase-token)
+  psql(`INSERT INTO public.kuawase_sync_tokens (token_hash, token_last4, venue_id, label, created_at, expires_at) VALUES ('manualdel-r2', 'mdel', '${defVenueId}', 'r2-manual', now(), now() + interval '1 day');`);
+  r = await callAdmin("admin-delete-kuawase-token", { token_hash: "manualdel-r2" });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.data));
+  assert.strictEqual(psql("SELECT count(*) FROM public.kuawase_sync_tokens WHERE token_hash='manualdel-r2';"), "0");
+  const delTokenLog = psql("SELECT count(*) FROM public.event_log WHERE event_type='KUAWASE_TOKEN_DELETED' AND detail->>'token_last4'='mdel';");
+  assert.strictEqual(delTokenLog, "1");
+  psql("DELETE FROM public.event_log WHERE event_type='KUAWASE_TOKEN_DELETED' AND detail->>'token_last4'='mdel';");
+  r = await callAdmin("admin-delete-kuawase-token", { token_hash: "manualdel-r2" });
+  assert.strictEqual(r.status, 404);
+  log("manual token delete -> removed + audit log, second delete 404");
+
   // 後始末(自分の token・テスト用候補のみ。実運用側は kk の再接続で自動同期される)
-  psql("DELETE FROM public.kuawase_sync_tokens WHERE label='r2'; DELETE FROM public.kuawase_sync_status; DELETE FROM public.kuawase_candidates;");
+  psql("DELETE FROM public.kuawase_sync_tokens WHERE label='r2'; DELETE FROM public.kuawase_sync_status WHERE venue_id=(SELECT id FROM public.venues WHERE code='default'); DELETE FROM public.kuawase_candidates;");
   console.log("\nRound2 E2E: all steps passed");
 }
 

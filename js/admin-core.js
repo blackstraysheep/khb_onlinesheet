@@ -492,6 +492,14 @@ if (adminCoreDom.btnStartMatch) {
           `試合を開始できません: ${names.join(', ')} が同一タイムラインの試合 (${matches.join(', ')}) を審査中です`,
           'err'
         );
+      } else if (err.responseData?.error === 'judge_busy_conflict') {
+        const conflicts = err.responseData.conflicts || [];
+        const names = [...new Set(conflicts.map(c => c.judge_name || c.judge_id))];
+        const matches = [...new Set(conflicts.map(c => c.other_match_name || c.other_match_code))];
+        adminCoreUtils.setMsg(
+          `試合を開始できません: ${names.join(', ')} が別の試合 (${matches.join(', ')}) を審査中です。相手の試合を終える(最終対戦を確定する)と開始できます`,
+          'err'
+        );
       } else {
         adminCoreUtils.setMsg('試合開始に失敗しました: ' + (err.message || String(err)), 'err');
       }
@@ -668,6 +676,12 @@ setInterval(() => {
   if (!adminCoreDom.matchSelect || !adminCoreDom.matchSelect.value) return;
   loadData(true);
 }, adminCoreConstants.ADMIN_AUTO_REFRESH_MS);
+
+// 会場・試合の選択肢も自動更新する(別ページ・別タブでの追加を Ctrl+R なしで反映。選択は保持)
+window.addEventListener('focus', () => adminCoreUi.refreshLists?.());
+setInterval(() => {
+  if (document.visibilityState === 'visible') adminCoreUi.refreshLists?.();
+}, 60000);
 
 // 音声再生ボタン
 if (adminCoreDom.btnAudioPlayAll) {

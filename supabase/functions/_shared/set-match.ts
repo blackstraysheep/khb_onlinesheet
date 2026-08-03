@@ -194,7 +194,10 @@ export async function setCurrentMatch({
     }
   }
 
-  // 同一 timeline の競合がある場合はブロック
+  // 競合がある場合はブロックする。
+  // - 同一 timeline: 従来どおり same_timeline_conflict
+  // - 別 timeline でも、担当審査員が他の進行中(未完了)試合を審査している間は
+  //   開始できない(judge_busy_conflict)。審査員の二重審査を構造的に防ぐ。
   const sameTimelineConflicts = conflicts.filter((c) => c.same_timeline);
   if (sameTimelineConflicts.length > 0) {
     return {
@@ -203,6 +206,15 @@ export async function setCurrentMatch({
       error: "same_timeline_conflict",
       message: "同一タイムラインで審査中の審査員がいるため、試合を開始できません。",
       conflicts: sameTimelineConflicts,
+    };
+  }
+  if (conflicts.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: "judge_busy_conflict",
+      message: "担当審査員が別の試合を審査中のため、試合を開始できません。先に相手の試合を終える(最終対戦を確定する)か、受付を停止してください。",
+      conflicts,
     };
   }
 

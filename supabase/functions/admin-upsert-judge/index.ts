@@ -3,12 +3,11 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
+import { authorizeAdmin } from "../_shared/admin-auth.ts";
 import { sha256Hex, tokenLast4 } from "../_shared/token.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -56,14 +55,9 @@ serve(async (req) => {
       token_length?: number;
     } | null;
 
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, corsHeaders, 500);
-    }
-    const clientSecret = typeof body?.admin_secret === "string"
-      ? body.admin_secret.trim()
-      : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
 
     const judgeId = (body?.judge_id ?? "").trim();

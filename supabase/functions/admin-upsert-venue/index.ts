@@ -6,12 +6,11 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
 import { sanitizeText } from "../_shared/sanitize.ts";
+import { authorizeAdmin } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -42,12 +41,13 @@ serve(async (req) => {
       venue_name?: string;
     } | null;
 
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, 500);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, auth.status);
     }
-    const clientSecret = typeof body?.admin_secret === "string" ? body.admin_secret.trim() : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, 401);
+    // 会場の作成・名称変更はマスタ専用(会場担当者が会場を増やせない)
+    if (auth.scope !== "master") {
+      return json({ error: "master_secret_required" }, 403);
     }
 
     const venueCode = typeof body?.venue_code === "string" ? body.venue_code.trim() : "";

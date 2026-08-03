@@ -24,6 +24,46 @@ const SLOT_LABELS = {
 };
 
 const STALE_SYNC_MS = 10 * 60 * 1000;
+const DEVICE_LABEL_CACHE_MS = 60 * 1000;
+
+// device_id → トークンのラベル(あれば)。表示は UUID よりラベル優先。
+// admin-list-kuawase-tokens は secret 認証が必要なので 60 秒キャッシュで相乗りする。
+let deviceLabelCache = { at: 0, map: new Map() };
+
+async function getDeviceLabel(deviceId) {
+  if (!deviceId) return null;
+  const now = Date.now();
+  if (now - deviceLabelCache.at > DEVICE_LABEL_CACHE_MS) {
+    deviceLabelCache = { at: now, map: deviceLabelCache.map };
+    try {
+      const config = window.KHBAdmin?.config || {};
+      const secret = kuawaseDom.adminSecretInput ? kuawaseDom.adminSecretInput.value.trim() : '';
+      if (config.SUPABASE_URL && secret) {
+        const res = await fetch(config.SUPABASE_URL + '/functions/v1/admin-list-kuawase-tokens', {
+          method: 'POST',
+          headers: kuawaseConstants.adminHeaders,
+          body: JSON.stringify({ admin_secret: secret }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const map = new Map();
+          // last_seen_at の新しい順に見て、各 device の最新トークンのラベルを採用
+          const tokens = (data.tokens || []).slice().sort((a, b) =>
+            new Date(b.last_seen_at || 0) - new Date(a.last_seen_at || 0));
+          for (const t of tokens) {
+            if (t.device_id && t.label && !map.has(t.device_id)) {
+              map.set(t.device_id, t.label);
+            }
+          }
+          deviceLabelCache = { at: now, map };
+        }
+      }
+    } catch (err) {
+      console.warn('kuawase token label fetch failed', err);
+    }
+  }
+  return deviceLabelCache.map.get(deviceId) || null;
+}
 
 // KHB-Kuawase の slot(1-5)を OES の epoch に変換する。
 // 5番勝負: slot = epoch。3番勝負: slot 1,3,5 → epoch 1,2,3。
@@ -127,7 +167,7 @@ function computeWarnings(row) {
   return warnings;
 }
 
-function renderEnabled(row) {
+function renderEnabled(row, deviceLabel) {
   if (kuawaseDom.kuawasePanel) kuawaseDom.kuawasePanel.open = true;
   if (kuawaseDom.kuawaseSummary) kuawaseDom.kuawaseSummary.textContent = 'KHB-Kuawase 連携: 接続中';
   if (kuawaseDom.btnKuawaseDisable) kuawaseDom.btnKuawaseDisable.style.display = '';
@@ -139,8 +179,9 @@ function renderEnabled(row) {
 
   const rows = [];
 
+  // 端末表示はトークンのラベル(例: 本部PC)を優先し、無ければ device_id
   rows.push(buildRow(
-    labeledSpan('接続端末', row.source_device_id || '(不明)'),
+    labeledSpan('接続端末', deviceLabel || row.source_device_id || '(不明)'),
     labeledSpan('最終同期', formatDateTime(row.last_synced_at)),
   ));
 
@@ -194,7 +235,7 @@ async function refreshKuawasePanel() {
       renderCollapsed('未連携');
       return;
     }
-    renderEnabled(row);
+    renderEnabled(row, await getDeviceLabel(row.source_device_id));
   } catch (err) {
     console.error('kuawase_sync_status fetch error', err);
     renderCollapsed('取得エラー');

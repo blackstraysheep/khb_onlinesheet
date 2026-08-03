@@ -1,3 +1,6 @@
+// OBS スコアボード共通ロジック（横型・縦型の両方をここで扱う）。
+// レイアウトの違いは <body data-scoreboard-variant="vertical"> の有無だけで切り替わる。
+// 描画は scoreboard.js の buildScoreboard / scoreboard-vertical.js の buildVerticalScoreboard に委譲する。
 (function () {
   const CONFIG = window.KHB_APP_CONFIG || {};
   const SUPABASE_URL = CONFIG.SUPABASE_URL;
@@ -6,6 +9,9 @@
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     throw new Error('設定ファイル(config.js)の読み込みに失敗しました。');
   }
+
+  const IS_VERTICAL = document.body.dataset.scoreboardVariant === 'vertical';
+  const VARIANT = IS_VERTICAL ? 'vertical' : 'horizontal';
 
   const headers = {
     apikey: SUPABASE_ANON_KEY,
@@ -48,7 +54,10 @@
   async function fetchJson(path, params) {
     const url = buildRestUrl(path, params);
     const res = await fetch(url, { headers });
-    if (!res.ok) throw new Error(`GET ${path} failed: ${res.status}`);
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`GET ${path} failed: ${res.status} ${res.statusText} - ${body}`);
+    }
     return res.json();
   }
 
@@ -81,7 +90,7 @@
     }
 
     stateChannel = realtimeClient
-      .channel(`obs-state-${currentVenueId}`)
+      .channel(`obs-${VARIANT}-state-${currentVenueId}`)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
@@ -101,7 +110,7 @@
     }
 
     matchChannel = realtimeClient
-      .channel(`obs-match-${matchId}`)
+      .channel(`obs-${VARIANT}-match-${matchId}`)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
@@ -129,6 +138,16 @@
       realtimeClient.removeChannel(matchChannel);
       matchChannel = null;
     }
+  }
+
+  function renderScoreboard(expectedIds, judgesMap, subMap, meta) {
+    if (IS_VERTICAL) {
+      buildVerticalScoreboard(expectedIds, judgesMap, subMap, meta, scoreboardContainer, {
+        multilineMatchLabel: true,
+      });
+      return;
+    }
+    buildScoreboard(expectedIds, judgesMap, subMap, meta, scoreboardContainer);
   }
 
   async function updateScoreboard() {
@@ -196,14 +215,14 @@
       let boutLabelForBoard = getBoutLabel(st.epoch, match.num_bouts);
       if (boutLabelForBoard && !boutLabelForBoard.endsWith('戦')) boutLabelForBoard += '戦';
 
-      buildScoreboard(expectedIds, judgesMap, subMap, {
-        matchLabel: (match.name || match.code).replace(/　/g, '\n'),
+      renderScoreboard(expectedIds, judgesMap, subMap, {
+        matchLabel: (match.name || match.code || '').replace(/　/g, '\n'),
         boutLabelFull: boutLabelForBoard,
         redTeamName: match.red_team_name || '紅',
         whiteTeamName: match.white_team_name || '白',
-      }, scoreboardContainer);
+      });
     } catch (err) {
-      console.error(err);
+      console.error('Update Error:', err);
       setStatus('Error: ' + err.message);
     }
   }

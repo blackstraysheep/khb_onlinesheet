@@ -6,11 +6,10 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
+import { authorizeAdmin, canAccessVenue } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -41,14 +40,9 @@ serve(async (req) => {
       enabled?: boolean;
     } | null;
 
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, corsHeaders, 500);
-    }
-    const clientSecret = typeof body?.admin_secret === "string"
-      ? body.admin_secret.trim()
-      : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
 
     if (typeof body?.enabled !== "boolean") {
@@ -72,6 +66,9 @@ serve(async (req) => {
     }
     if (!venue) {
       return json({ error: `venue not found: ${venueId || venueCode}` }, corsHeaders, 404);
+    }
+    if (!canAccessVenue(auth, venue.id)) {
+      return json({ error: "forbidden_venue" }, corsHeaders, 403);
     }
 
     const { data: existing, error: existingError } = await supabase

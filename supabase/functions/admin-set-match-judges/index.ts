@@ -4,11 +4,11 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
+import { findSameTimelineJudgeConflicts } from "../_shared/judge-conflicts.ts";
+import { authorizeAdmin, canAccessVenue, resolveVenueCode } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -44,15 +44,10 @@ serve(async (req) => {
       judge_ids?: string[]; // 順序つき uuid 配列
     } | null;
 
-    // 1. admin_secret 確認
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, corsHeaders, 500);
-    }
-    const clientSecret = typeof body?.admin_secret === "string"
-      ? body.admin_secret.trim()
-      : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+    // 1. 認可(マスタ or 会場管理トークン)
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
 
     // 2. 入力チェック
@@ -64,9 +59,9 @@ serve(async (req) => {
     if (!Array.isArray(judgeIds) || judgeIds.length === 0) {
       return json({ error: "judge_ids array is required (min 1)" }, corsHeaders, 400);
     }
-    const venueCode = (body?.venue_code ?? "default").trim();
+    const venueCode = resolveVenueCode(auth, body?.venue_code);
 
-    // 3. 会場を解決
+    // 3. 会場を解決(会場管理トークンは自会場のみ)
     const { data: venueRow, error: venueErr } = await supabase
       .from("venues")
       .select("id")
@@ -77,15 +72,23 @@ serve(async (req) => {
       return json({ error: `venue not found: ${venueCode}` }, corsHeaders, 404);
     }
     const venueId = venueRow.id as string;
+    if (!canAccessVenue(auth, venueId)) {
+      return json({ error: "forbidden_venue" }, corsHeaders, 403);
+    }
 
     // 4. matches を upsert（code で一意）
     let matchId: string;
     {
       const { data: existing } = await supabase
         .from("matches")
-        .select("id, code, name")
+        .select("id, code, name, venue_id")
         .eq("code", matchCode)
         .maybeSingle();
+
+      // 既存試合が他会場のものなら会場管理トークンからは触れない
+      if (existing && !canAccessVenue(auth, (existing as { venue_id?: string }).venue_id)) {
+        return json({ error: "forbidden_venue" }, corsHeaders, 403);
+      }
 
       const patchFields: Record<string, unknown> = {};
       if (body?.match_name !== undefined) patchFields.name = body.match_name;
@@ -119,6 +122,27 @@ serve(async (req) => {
           return json({ error: "failed to insert match" }, corsHeaders, 500);
         }
         matchId = inserted.id as string;
+      }
+    }
+
+    // 4b. 同一タイムラインの他試合(全会場)に同じ審査員が割り当てられないよう事前チェック
+    {
+      const { data: matchRow } = await supabase
+        .from("matches")
+        .select("timeline")
+        .eq("id", matchId)
+        .maybeSingle();
+      const conflicts = await findSameTimelineJudgeConflicts({
+        supabase,
+        timeline: matchRow?.timeline ?? null,
+        judgeIds,
+        excludeMatchId: String(matchId),
+      });
+      if (conflicts.length > 0) {
+        return json({
+          error: "same_timeline_judge_conflict",
+          conflicts,
+        }, corsHeaders, 409);
       }
     }
 

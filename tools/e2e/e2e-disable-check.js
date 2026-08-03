@@ -12,7 +12,7 @@ const ADMIN_SECRET = fs
 
 function dbEnabled() {
   const out = execSync(
-    'docker exec supabase_db_khb_onlinesheet psql -U postgres -d postgres -t -A -c "SELECT enabled FROM public.kuawase_sync_status;"'
+    'docker exec supabase_db_khb_onlinesheet psql -U postgres -d postgres -t -A -c "SELECT enabled FROM public.kuawase_sync_status WHERE venue_id=(SELECT venue_id FROM public.matches WHERE code=\'E2E-1\');"'
   ).toString().trim();
   return out === "t";
 }

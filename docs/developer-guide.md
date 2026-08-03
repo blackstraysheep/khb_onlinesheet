@@ -641,16 +641,21 @@ function getSlot(epoch: number, numBouts: number): number {
 | `admin.html` + `admin.css` | 管理パネル（試合進行・スコアボード・音声読み上げ） |
 | `admin-match.html` | 試合管理（CRUD） |
 | `admin-judges.html` | 審査員管理（CRUD＋トークン発行） |
+| `admin-venues.html` | 会場・連携設定（会場の作成・名称変更＋KHB-Kuawase 連携トークン管理） |
 | `judge.html` + `judge.css` | 審査員入力画面 |
 | `scoreboard.js` | OBS 用スコアボード共通ロジック（`reorderIdsForScoreboard`・`getBoutLabel`） |
+| `obs-scoreboard.js` | OBS スコアボードのデータ取得・Realtime 購読（横型・縦型で共用） |
 | `obs-scoreboard.html` | OBS スコアボード（横型） |
-| `obs-scoreboard-vertical.html` | OBS スコアボード（縦型） |
+| `obs-scoreboard-vertical.html` | OBS スコアボード（縦型）。`<body data-scoreboard-variant="vertical">` で縦型描画に切り替える |
 | `winnum_obs_overlay.html` | OBS 勝数オーバーレイ |
 | `snapshot_viewer.html` | 保存済み `match_snapshots.snapshot` JSON を縦型表示で確認するツール |
 
 ### 8.1.1 OBS スコアボードの Realtime 更新
 
 `obs-scoreboard.html` と `obs-scoreboard-vertical.html` は Supabase Realtime クライアントを読み込み、以下の変更を購読する。
+ロジックは両ページとも `js/obs-scoreboard.js` 1 本を共用し、レイアウトの違いは
+`<body data-scoreboard-variant="vertical">` の有無だけで分岐する（描画は `buildScoreboard` /
+`buildVerticalScoreboard` に委譲）。
 
 | テーブル | フィルタ | 用途 |
 |----------|----------|------|
@@ -886,6 +891,17 @@ supabase db reset
 supabase functions serve
 ```
 
+### フロントエンド配信（docker-compose）
+
+`http://127.0.0.1:8080` は `http-server` ではなく、リポジトリ直下の `docker-compose.yml`（nginx イメージ、ビルド時に静的ファイルを COPY）で配信している。
+
+```bash
+docker compose up -d --build
+```
+
+- `js/config.js` はコンテナ起動時に `js/config.template.js` から `envsubst` で生成される（anon key はルート `.env` の `SUPABASE_ANON_KEY`）。
+- **html/js/css を変更した場合は `--build` 付きで再ビルドしないと反映されない**（イメージがビルド時点の内容を焼き込んでいるため、コンテナ再起動だけでは古いまま）。
+
 ### 環境変数
 
 | 変数 | ローカル値 |
@@ -897,8 +913,11 @@ supabase functions serve
 
 ### フロントエンドの URL 切り替え
 
-`config.js` の `KHB_APP_CONFIG` をローカル/本番で切り替える。  
-`admin-config.js` は個別に URL を持たず、`config.js` を参照する。
+`js/config.js` は **Git 管理外**（`.gitignore` 済み）。コンテナ起動時に `js/config.template.js` から
+`envsubst` で生成される（値の出所はルート `.env`）。anon key を含むためコミットしないこと。
+
+Docker を使わずに静的配信する場合のみ、`js/config.template.js` を `js/config.js` にコピーして
+`${SUPABASE_URL}` などを手で埋める。`admin-config.js` は個別に URL を持たず、`config.js` を参照する。
 
 ### IDE / 型解決
 

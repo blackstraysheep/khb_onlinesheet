@@ -1,15 +1,31 @@
 // supabase/functions/admin-select/index.ts
-// 管理画面用の限定 SELECT プロキシ（admin_secret 認証必須）
+// 管理画面用の限定 SELECT プロキシ（マスタ or 会場管理トークン認証）。
+// 会場管理トークンの場合は会場スコープを強制する:
+//   venues                         → 自会場の行のみ
+//   matches / state / kuawase_*   → venue_id = 自会場
+//   expected_judges / submissions / match_snapshots → 自会場の試合分のみ
+//   judges                         → グローバル読み取り可(審査員は会場に属さない)
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
+import { authorizeAdmin } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
+
+const VENUE_COLUMN_TABLES = new Set([
+  "matches",
+  "state",
+  "kuawase_candidates",
+  "kuawase_sync_status",
+]);
+const MATCH_SCOPED_TABLES = new Set([
+  "expected_judges",
+  "submissions",
+  "match_snapshots",
+]);
 
 const ALLOWED_TABLES = new Set([
   "venues",
@@ -87,14 +103,9 @@ serve(async (req) => {
 
   try {
     const body = await req.json().catch(() => null) as RequestBody | null;
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, corsHeaders, 500);
-    }
-    const clientSecret = typeof body?.admin_secret === "string"
-      ? body.admin_secret.trim()
-      : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
 
     const table = body?.table ?? "";
@@ -106,6 +117,24 @@ serve(async (req) => {
     let query = supabase.from(table).select(params.select ?? "*");
     for (const [key, value] of Object.entries(params)) {
       query = applyFilter(query, key, value);
+    }
+
+    // 会場スコープの強制(利用者のフィルタより後に適用され、常に AND される)
+    if (auth.scope === "venue") {
+      if (table === "venues") {
+        query = query.eq("id", auth.venueId);
+      } else if (VENUE_COLUMN_TABLES.has(table)) {
+        query = query.eq("venue_id", auth.venueId);
+      } else if (MATCH_SCOPED_TABLES.has(table)) {
+        const { data: venueMatches } = await supabase
+          .from("matches")
+          .select("id")
+          .eq("venue_id", auth.venueId);
+        // deno-lint-ignore no-explicit-any
+        const ids = (venueMatches ?? []).map((m: any) => String(m.id));
+        query = query.in("match_id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
+      }
+      // judges はグローバル読み取り許可
     }
     if (params.order) query = applyOrder(query, params.order);
     if (params.limit) {

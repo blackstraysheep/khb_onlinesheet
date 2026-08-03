@@ -3,11 +3,10 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
+import { authorizeAdmin } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -35,28 +34,33 @@ serve(async (req) => {
       admin_secret?: string;
     } | null;
 
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, corsHeaders, 500);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
-    const clientSecret = typeof body?.admin_secret === "string"
-      ? body.admin_secret.trim()
-      : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+
+    // 会場管理トークンは自会場のデータのみ返す
+    let matchesQuery = supabase
+      .from("matches")
+      .select("id,code,name,timeline,num_bouts,red_team_name,white_team_name,kendai_name,kuawase_ref,venue_id,created_at")
+      .order("timeline", { ascending: true, nullsFirst: false })
+      .order("code", { ascending: true });
+    let statesQuery = supabase
+      .from("state")
+      .select("current_match_id,venue_id,epoch,accepting");
+    let venuesQuery = supabase
+      .from("venues")
+      .select("id,code");
+    if (auth.scope === "venue") {
+      matchesQuery = matchesQuery.eq("venue_id", auth.venueId);
+      statesQuery = statesQuery.eq("venue_id", auth.venueId);
+      venuesQuery = venuesQuery.eq("id", auth.venueId);
     }
 
     const [matchesResult, statesResult, venuesResult] = await Promise.all([
-      supabase
-        .from("matches")
-        .select("id,code,name,timeline,num_bouts,red_team_name,white_team_name,kendai_name,kuawase_ref,venue_id,created_at")
-        .order("timeline", { ascending: true, nullsFirst: false })
-        .order("code", { ascending: true }),
-      supabase
-        .from("state")
-        .select("current_match_id,venue_id,epoch,accepting"),
-      supabase
-        .from("venues")
-        .select("id,code"),
+      matchesQuery,
+      statesQuery,
+      venuesQuery,
     ]);
 
     if (matchesResult.error) {

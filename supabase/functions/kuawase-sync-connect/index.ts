@@ -18,6 +18,9 @@ type ConnectBody = {
   device_id?: unknown;
   takeover?: unknown;
   excel_hash?: unknown;
+  // quiet=true: プリセットの定期再取得用。読み取りに徹し、
+  // enabled を書き換えず(管理者の連携解除を戻さない)、event_log にも残さない。
+  quiet?: unknown;
 };
 
 type MatchPresetRow = {
@@ -70,6 +73,7 @@ serve(async (req) => {
       return json({ ok: false, error: "event_id is required" }, corsHeaders, 400);
     }
     const idempotent = tokenRow.last_event_id === eventId;
+    const quiet = body?.quiet === true;
 
     const warnings: Array<Record<string, unknown>> = [];
     if (deviceWarning) {
@@ -188,49 +192,59 @@ serve(async (req) => {
       });
     }
 
-    // 6. kuawase_sync_status を upsert（連携有効化 + 接続端末を記録）
-    const nowIso = new Date().toISOString();
-    const { error: statusError } = await supabase
-      .from("kuawase_sync_status")
-      .upsert({
-        venue_id: venueId,
-        enabled: true,
-        source_device_id: tokenRow.device_id,
-        updated_at: nowIso,
-      }, { onConflict: "venue_id" });
-    if (statusError) {
-      console.error("kuawase_sync_status upsert error", statusError);
-      return json({ ok: false, error: "failed to update sync status" }, corsHeaders, 500);
-    }
+    // 6-8. 状態更新とログ。quiet モード(定期再取得)では読み取りに徹する:
+    //      enabled を書き換えず(連携解除を戻さない)、event_log にも記録しない。
+    let enabled = true;
+    if (quiet) {
+      const { data: statusRow } = await supabase
+        .from("kuawase_sync_status")
+        .select("enabled")
+        .eq("venue_id", venueId)
+        .maybeSingle();
+      enabled = statusRow ? statusRow.enabled === true : false;
+    } else {
+      const nowIso = new Date().toISOString();
+      const { error: statusError } = await supabase
+        .from("kuawase_sync_status")
+        .upsert({
+          venue_id: venueId,
+          enabled: true,
+          source_device_id: tokenRow.device_id,
+          updated_at: nowIso,
+        }, { onConflict: "venue_id" });
+      if (statusError) {
+        console.error("kuawase_sync_status upsert error", statusError);
+        return json({ ok: false, error: "failed to update sync status" }, corsHeaders, 500);
+      }
 
-    // 7. last_event_id を更新
-    const { error: eventIdUpdateError } = await supabase
-      .from("kuawase_sync_tokens")
-      .update({ last_event_id: eventId })
-      .eq("token_hash", tokenRow.token_hash);
-    if (eventIdUpdateError) {
-      console.error("kuawase_sync_tokens last_event_id update error", eventIdUpdateError);
-    }
+      const { error: eventIdUpdateError } = await supabase
+        .from("kuawase_sync_tokens")
+        .update({ last_event_id: eventId })
+        .eq("token_hash", tokenRow.token_hash);
+      if (eventIdUpdateError) {
+        console.error("kuawase_sync_tokens last_event_id update error", eventIdUpdateError);
+      }
 
-    // 8. event_log に記録（接続・takeover。token 平文・ハッシュは含めない）
-    const { error: logError } = await supabase.from("event_log").insert({
-      event_type: "KUAWASE_CONNECT",
-      match_id: null,
-      judge_id: null,
-      epoch: null,
-      detail: {
-        venue_id: venueId,
-        device_id: tokenRow.device_id,
-        event_id: eventId,
-        takeover: !!deviceWarning,
-      },
-    });
-    if (logError) {
-      console.error("event_log insert error", logError);
+      const { error: logError } = await supabase.from("event_log").insert({
+        event_type: "KUAWASE_CONNECT",
+        match_id: null,
+        judge_id: null,
+        epoch: null,
+        detail: {
+          venue_id: venueId,
+          device_id: tokenRow.device_id,
+          event_id: eventId,
+          takeover: !!deviceWarning,
+        },
+      });
+      if (logError) {
+        console.error("event_log insert error", logError);
+      }
     }
 
     return json({
       ok: true,
+      enabled,
       venue: { id: venueRow.id, code: venueRow.code, name: venueRow.name },
       state: stateRow
         ? {

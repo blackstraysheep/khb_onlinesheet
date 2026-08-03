@@ -4,11 +4,10 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildCorsHeaders, isAllowedOrigin } from "../_shared/cors.ts";
-import { timingSafeEqual } from "../_shared/secret.ts";
+import { authorizeAdmin, canAccessVenue } from "../_shared/admin-auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const adminSecret = (Deno.env.get("ADMIN_SETUP_SECRET") ?? "").trim();
 
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
@@ -36,22 +35,28 @@ serve(async (req) => {
       admin_secret?: string;
     } | null;
 
-    if (!adminSecret) {
-      return json({ error: "server misconfigured: ADMIN_SETUP_SECRET not set" }, corsHeaders, 500);
-    }
-    const clientSecret = typeof body?.admin_secret === "string"
-      ? body.admin_secret.trim()
-      : "";
-    if (!timingSafeEqual(clientSecret, adminSecret)) {
-      return json({ error: "unauthorized" }, corsHeaders, 401);
+    const auth = await authorizeAdmin(supabase, body?.admin_secret);
+    if (!auth.ok) {
+      return json({ error: auth.error }, corsHeaders, auth.status);
     }
 
-    const { data, error } = await supabase
+    // 死んだトークン(失効・期限切れ)は 7 日経過で自動削除する。
+    // 一覧が無限に伸びるのを防ぎつつ、直近の失効は監査用にしばらく見えるようにする。
+    const purgeCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    await supabase.from("kuawase_sync_tokens").delete().lt("revoked_at", purgeCutoff);
+    await supabase.from("kuawase_sync_tokens").delete().lt("expires_at", purgeCutoff);
+
+    let listQuery = supabase
       .from("kuawase_sync_tokens")
       .select(
         "token_hash, token_last4, label, device_id, created_at, expires_at, revoked_at, last_seen_at, venue_id, venues(code, name)",
       )
       .order("created_at", { ascending: false });
+    // 会場管理トークンは自会場の連携トークンのみ見える
+    if (auth.scope === "venue") {
+      listQuery = listQuery.eq("venue_id", auth.venueId);
+    }
+    const { data, error } = await listQuery;
 
     if (error) {
       console.error("kuawase_sync_tokens select error", error);
