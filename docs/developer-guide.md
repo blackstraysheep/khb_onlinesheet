@@ -909,8 +909,11 @@ docker compose up -d --build
 
 ### フロントエンドの URL 切り替え
 
-`config.js` の `KHB_APP_CONFIG` をローカル/本番で切り替える。  
-`admin-config.js` は個別に URL を持たず、`config.js` を参照する。
+`js/config.js` は **Git 管理外**（`.gitignore` 済み）。コンテナ起動時に `js/config.template.js` から
+`envsubst` で生成される（値の出所はルート `.env`）。anon key を含むためコミットしないこと。
+
+Docker を使わずに静的配信する場合のみ、`js/config.template.js` を `js/config.js` にコピーして
+`${SUPABASE_URL}` などを手で埋める。`admin-config.js` は個別に URL を持たず、`config.js` を参照する。
 
 ### IDE / 型解決
 

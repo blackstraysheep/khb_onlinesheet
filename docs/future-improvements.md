@@ -61,6 +61,10 @@
 
 ## 3. L14: 設定ファイルのハードコード問題
 
+> **2026-08-03: 対応済み（方法2）。** `js/config.template.js` + docker entrypoint の `envsubst` 生成に移行し、
+> `js/config.js` は `.gitignore` に追加して Git 管理から外した（`git rm --cached`）。
+> 以下は当時の検討記録として残す。
+
 ### 問題の詳細
 
 **ファイル:** `js/config.js`
