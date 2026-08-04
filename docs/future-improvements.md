@@ -516,10 +516,12 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 **対象ファイル:**
 
-- `js/admin-core.js` (管理画面の自動更新)
-- `js/obs-scoreboard.js` (OBSスコアボード)
-- `js/obs-scoreboard-vertical.js`
-- `js/winnum-obs-overlay.js`
+- `js/admin-core.js` (管理画面の自動更新) — 未対応（Phase 2）
+- `js/obs-scoreboard.js` (OBSスコアボード) — ✅ 対応済み。2026-08-03 に横型・縦型の
+  スクリプトを 1 本に統合したため `js/obs-scoreboard-vertical.js` は存在しない
+  （分岐は `<body data-scoreboard-variant="vertical">` の有無のみ）
+- `js/judge.js` (審査員画面) — ✅ 対応済み（Phase 4）
+- `js/winnum-obs-overlay.js` — 未対応（Phase 3）
 
 **作業量:** 各ファイル 50〜100行の修正
 
@@ -640,6 +642,7 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 1. ✅ `obs-scoreboard.js` でRealtime購読を実装
 2. ✅ `obs-scoreboard-vertical.js` でRealtime購読を実装
+   （2026-08-03 に 1 と統合。現在このファイルは存在せず `obs-scoreboard.js` が横型・縦型を兼ねる）
 3. ✅ DB側のRealtime publication設定マイグレーションを追加
 4. ✅ ローカル環境で挙動テスト（2026-08-03。publication に 4 テーブルが入っていること、
    WS が 101 で確立すること、購読成立でフォールバックが 15 秒間隔に落ちることを確認）
@@ -700,9 +703,9 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 | 項目 | 優先度 | 推奨アクション |
 |------|--------|--------------|
 | **マニュアル** | - | ✅ 更新不要（最新） |
-| **L14: config.js** | 中 | デプロイ前に対応（方法2推奨） |
+| **L14: config.js** | 中 | ✅ 対応済み（2026-08-03・方法2。`config.template.js` + `.gitignore`） |
 | **L17: parseOrZero** | 低 | 現状維持（TypeScript化時に対応） |
-| **Realtime移行** | 高 | Phase 1（OBS）から段階的に実施 |
+| **Realtime移行** | 高 | Phase 1（OBS）✅ / Phase 4（審査員画面）✅ / Phase 2（管理画面）・Phase 3（winnum）未着手。本番適用が残り |
 
 ---
 
@@ -732,6 +735,13 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 ## 次のステップ
 
-1. **即座に対応:** なし（コードベースは安定）
-2. **デプロイ前に対応:** L14（config.example.js作成）
-3. **中長期で検討:** Realtime移行（大きなUX改善効果）
+> **2026-08-04 時点の現況に更新。**
+
+1. **本番適用（最優先）:** 未適用の migration を `supabase db push` で反映する。
+   少なくとも `20260708000002`（OBS Realtime）・`20260713000001`（会場管理トークン）・
+   `20260803000001`（revealed_haiku）。適用後、本番の OBS と審査員画面で購読成立
+   （WS 101、フォールバックのポーリング間隔が落ちること）を確認する
+2. **残りの Realtime 移行:** Phase 3 の `winnum-obs-overlay.js` が最小コスト
+   （`state` の 2 列を読むだけ。ただし `winnum_obs_overlay.html` は `supabase-js` 未読込）。
+   Phase 2 の管理画面は Edge Function 経由という経路差と RLS 制約の整理が先
+3. **対応済み:** L14（config.js）・Phase 1（OBS）・Phase 4（審査員画面）

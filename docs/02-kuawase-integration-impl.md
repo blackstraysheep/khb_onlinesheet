@@ -288,6 +288,13 @@ oes-open-admin        shell.openExternal(OES URL allowlist 検証は main 側)
 - **句のアクセス制御**: 披講/確定で送られた句は admin 系レスポンスと snapshot にのみ含める。judge 系エンドポイントには出さない。
 - 監査: import / connect / control / takeover を `event_log` に記録(token 平文は残さない)。
 - Realtime: `kuawase_sync_status` の変更を admin 画面へ配信(スコアボードで導入済みのパターン)。
+  ※ 2026-08-04 追記: **`kuawase_sync_status` を anon に開く形では実装しない**。この行には
+  `source_device_id` や kk の表示状態が同居しており、`postgres_changes` は anon 権限で RLS を
+  評価する(トークンを解釈できない)ため、開くと行ごと露出する。審査員向けの披講句は同じ理由から
+  公開用の別テーブル `revealed_haiku` を分離して解決した(migration `20260803000001`)。
+  admin 画面に配信する場合も、①同様に公開してよい情報だけの別テーブルを分ける
+  ②Edge Function からの Realtime Broadcast ③admin 用に短命 JWT を発行して RLS で絞る、
+  のいずれかを採る。
 
 ## 実装フェーズ(改訂)
 
