@@ -516,10 +516,12 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 **対象ファイル:**
 
-- `js/admin-core.js` (管理画面の自動更新)
-- `js/obs-scoreboard.js` (OBSスコアボード)
-- `js/obs-scoreboard-vertical.js`
-- `js/winnum-obs-overlay.js`
+- `js/admin-core.js` (管理画面の自動更新) — 未対応（Phase 2）
+- `js/obs-scoreboard.js` (OBSスコアボード) — ✅ 対応済み。2026-08-03 に横型・縦型の
+  スクリプトを 1 本に統合したため `js/obs-scoreboard-vertical.js` は存在しない
+  （分岐は `<body data-scoreboard-variant="vertical">` の有無のみ）
+- `js/judge.js` (審査員画面) — ✅ 対応済み（Phase 4）
+- `js/winnum-obs-overlay.js` — 未対応（Phase 3）
 
 **作業量:** 各ファイル 50〜100行の修正
 
@@ -564,6 +566,7 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 - 審査員画面 (`judge.html`) → 5秒ポーリングで十分（自分の採点しか見ない）
 
 > **2026-08-03 追記: 上の「低優先度」は再検討が必要。**
+> （→ 2026-08-04 に「Phase 4: 審査員画面」として実装済み。以下は判断の経緯として残す）
 >
 > この判定は **UX の即時性だけ**を軸にしており、通信量・端末の電力・Edge Function の
 > 実行回数は考慮されていない。さらにこの記述は審査員画面への句表示（`d943880`）が
@@ -639,6 +642,7 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 1. ✅ `obs-scoreboard.js` でRealtime購読を実装
 2. ✅ `obs-scoreboard-vertical.js` でRealtime購読を実装
+   （2026-08-03 に 1 と統合。現在このファイルは存在せず `obs-scoreboard.js` が横型・縦型を兼ねる）
 3. ✅ DB側のRealtime publication設定マイグレーションを追加
 4. ✅ ローカル環境で挙動テスト（2026-08-03。publication に 4 テーブルが入っていること、
    WS が 101 で確立すること、購読成立でフォールバックが 15 秒間隔に落ちることを確認）
@@ -662,10 +666,35 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
    `winnum_obs_overlay.html` は現在 `supabase-js` を読み込んでいないので script タグの追加が要る
 2. `snapshot_viewer.js`（必要に応じて）
 
-#### Phase 4: 審査員画面（要検討）
+#### Phase 4: 審査員画面 ✅ 完了（2026-08-04）
 
-上の「低優先度の箇所」への 2026-08-03 追記を参照。リクエスト数で見れば削減効果は最大
-（端末数 × 2 req/5 秒）だが、句の扱いに設計判断が 1 つ必要。
+上の「低優先度の箇所」への 2026-08-03 追記で挙げた課題のうち、句の扱いは**案 3 の変形**で
+決着した。「披講済みの句は会場で既に公開された情報だから anon に見えてよい」というユーザー
+判断のもと、`kuawase_sync_status` を開くのではなく**公開用の専用テーブルを分離**した
+（`kuawase_sync_status` には `source_device_id` や kk の表示状態が同居しており、行ごと
+露出してしまうため）。
+
+1. ✅ migration `20260803000001_revealed_haiku.sql` — 披講済みの句だけを持つ
+   `revealed_haiku`（anon SELECT 可・publication 済み）。venue ごとに 1 行のみで履歴を
+   溜めないため、露出は常に「今映っている 1 対戦の紅白 2 句」に限定される
+2. ✅ `_shared/revealed-haiku.ts` — `kuawase-sync-report` が披講・対戦遷移のたびに写す。
+   対戦や試合が変わると `red` / `white` は null にリセット、連携解除時は行ごと削除
+3. ✅ `judge.js` — 句は `match_code` で絞って購読、`state` は `venue_id` で絞って購読
+4. ✅ ローカル検証（anon での購読成立、実トークンでの画面描画、`e2e-oes.js` 全 22 ステップ）
+5. 本番環境で試験運用（`supabase db push` 後に確認）
+
+`judge-get-revealed-haiku` は廃止していない。`integrated`（連携会場かどうか）は
+`kuawase_sync_status.enabled` 由来で anon からは読めないため、この判定とフォールバックに
+必要だからである。
+
+**結果**: 試合中の定常状態で 2 req/5 秒（1,440 req/時/端末）→ info 20 秒 + 句 60 秒
+＝ 240 req/時。約 1/6。
+
+> **ポーリングは購読が成立していても止めない。** Realtime の失敗モードは「エラーで落ちる」
+> ではなく「黙って止まる」であり、会場ネットワークやプロキシで WebSocket が塞がれた場合、
+> ポーリングが無いと画面が古いまま復帰せず本人も気づけない。残存コストは 240 req/時で
+> 無視できるため、リスクに見合わない。購読状態に応じて間隔を変えるだけに留める
+> （OBS スコアボードも同じ方針）。この方針は Phase 1〜4 すべてに適用する。
 
 ---
 
@@ -674,9 +703,9 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 | 項目 | 優先度 | 推奨アクション |
 |------|--------|--------------|
 | **マニュアル** | - | ✅ 更新不要（最新） |
-| **L14: config.js** | 中 | デプロイ前に対応（方法2推奨） |
+| **L14: config.js** | 中 | ✅ 対応済み（2026-08-03・方法2。`config.template.js` + `.gitignore`） |
 | **L17: parseOrZero** | 低 | 現状維持（TypeScript化時に対応） |
-| **Realtime移行** | 高 | Phase 1（OBS）から段階的に実施 |
+| **Realtime移行** | 高 | Phase 1（OBS）✅ / Phase 4（審査員画面）✅ / Phase 2（管理画面）・Phase 3（winnum）未着手。本番適用が残り |
 
 ---
 
@@ -706,6 +735,13 @@ Realtime は `anon` ロールで動作するため、SELECT ポリシーが必�
 
 ## 次のステップ
 
-1. **即座に対応:** なし（コードベースは安定）
-2. **デプロイ前に対応:** L14（config.example.js作成）
-3. **中長期で検討:** Realtime移行（大きなUX改善効果）
+> **2026-08-04 時点の現況に更新。**
+
+1. **本番適用（最優先）:** 未適用の migration を `supabase db push` で反映する。
+   少なくとも `20260708000002`（OBS Realtime）・`20260713000001`（会場管理トークン）・
+   `20260803000001`（revealed_haiku）。適用後、本番の OBS と審査員画面で購読成立
+   （WS 101、フォールバックのポーリング間隔が落ちること）を確認する
+2. **残りの Realtime 移行:** Phase 3 の `winnum-obs-overlay.js` が最小コスト
+   （`state` の 2 列を読むだけ。ただし `winnum_obs_overlay.html` は `supabase-js` 未読込）。
+   Phase 2 の管理画面は Edge Function 経由という経路差と RLS 制約の整理が先
+3. **対応済み:** L14（config.js）・Phase 1（OBS）・Phase 4（審査員画面）
