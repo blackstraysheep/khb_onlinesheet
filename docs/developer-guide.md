@@ -971,6 +971,8 @@ python -m http.server 8080
 - `http://127.0.0.1:8080/html/admin.html`
 - `http://127.0.0.1:8080/html/judge.html`
 
+---
+
 ### CORS メモ
 
 管理系 / 審査員系 Edge Function では `supabase/functions/_shared/cors.ts` で許可オリジンを検証する。
@@ -988,3 +990,90 @@ python -m http.server 8080
 - ローカル Supabase の Kong は `functions-v1` ルートに `cors` プラグインを持つ
 - そのため、最終レスポンスヘッダの `Access-Control-Allow-Origin` は Kong 側で `*` になる場合がある
 - ただし Function 本体では未知の `Origin` に対して `403 forbidden origin` を返すため、アクセス制御自体は Function 側で有効
+
+---
+
+## 13. 配布・デプロイ
+
+配信経路は 2 つあり、併用できる。
+
+| 経路 | 用途 | config.js の出どころ |
+|------|------|----------------------|
+| **GitHub Pages（Actions）** | 本番。審査員・OBS がインターネット経由で使う | ワークフローが `js/config.template.js` から生成 |
+| **docker-compose（nginx）** | ローカル開発、現地フォールバック | コンテナ起動時に entrypoint が生成 |
+
+どちらも `js/config.template.js` から環境変数で生成する点は同じ。**`js/config.js` は Git 管理外**なので、リポジトリに実ファイルは存在しない。
+
+### 13.1 GitHub Pages（Actions）
+
+`.github/workflows/pages.yml` が `main` への push（と手動実行）で走り、`tools/build-static.sh` が配信物を組み立てる。
+
+配信するのは `html/ css/ js/ audio/ audio_zundamon/` と生成した `index.html` だけ。`docs/` `supabase/` `tools/` `old/` は**含まれない**（従来の「Deploy from a branch」方式ではこれらも全て公開されていた）。
+
+ルートの `index.html` はビルド時に生成され、meta refresh で `html/admin.html` へ送る。docker(nginx) 側で `/` を 302 で管理パネルへ回しているのと同じ挙動を、サーバー側リダイレクトが使えない Pages で再現するため。
+
+#### 一度きりの設定
+
+1. リポジトリ設定 → Pages → **Source を「GitHub Actions」に変更**（従来の「Deploy from a branch」のままだとワークフローの成果物が反映されない）
+2. リポジトリ設定 → Secrets and variables → Actions → **Variables** に登録:
+
+| 変数 | 必須 | 例 |
+|------|------|-----|
+| `SUPABASE_URL` | ✅ | `https://xxxx.supabase.co` |
+| `SUPABASE_ANON_KEY` | ✅ | `eyJhbGciOi...` |
+| `AUDIO_BASE_URL` | | 未設定なら `../audio_zundamon/` |
+| `TOKEN_PREFIX` | | 未設定なら `khb-` |
+| `TOKEN_LENGTH` | | 未設定なら `32` |
+
+anon key は**秘密ではない**。配信された `config.js` に必ず載る＝ブラウザで誰でも読める値であり、保護は RLS 側が担う。そのため Secrets ではなく Variables でよい。
+
+CORS については `https://blackstraysheep.github.io` が `_shared/cors.ts` の既定許可に入っているため、Pages 配信では追加設定は不要。
+
+#### ローカルでの確認
+
+ワークフローを通さずに同じ成果物を作れる。
+
+```bash
+OUT_DIR=dist \
+SUPABASE_URL=http://127.0.0.1:54321 \
+SUPABASE_ANON_KEY=<ローカルの anon key> \
+  ./tools/build-static.sh
+
+# 配信して確認（Origin を許可済みの :3000 にする）
+docker run --rm -p 3000:80 -v "$PWD/dist:/usr/share/nginx/html:ro" nginx:1.27-alpine
+```
+
+### 13.2 協力先ごとに配信を分ける
+
+協力先が**自分の Supabase プロジェクトを持つ**場合、`SUPABASE_URL` と anon key が変わるため配信物も分ける必要がある。1 つの Pages サイト内にサブディレクトリを作れば対応できる。
+
+```
+https://blackstraysheep.github.io/khb_onlinesheet/           ← 本番
+https://blackstraysheep.github.io/khb_onlinesheet/partner-a/ ← 協力先A
+```
+
+手順:
+
+1. Variables に協力先用の値を追加する（例: `SUPABASE_URL_PARTNER_A` / `SUPABASE_ANON_KEY_PARTNER_A`）
+2. `pages.yml` の「配信物を組み立てる」ステップを複製し、`OUT_DIR` を `dist/partner-a` に、`vars.*` を協力先用の名前に変える
+3. **協力先の Supabase 側で** `ALLOWED_ORIGINS` に `https://blackstraysheep.github.io` を設定する（協力先のプロジェクトから見ると、この Origin は既定許可に入っていないため必須）
+4. 協力先の Supabase に migration を適用し（`supabase db push`）、Edge Functions をデプロイする
+
+資産は `html`+`css`+`js`+`audio` 系を合わせて 4MB 弱なので、環境ごとに複製しても問題にならない。
+
+協力先に fork させる方法もあるが、更新のたびに相手側で追従作業が発生するため、こちらで 1 サイトにまとめて配る方が保守しやすい。
+
+### 13.3 会場管理トークンで共有する（Supabase を分けない場合）
+
+協力先に**自分の Supabase を持たせない**なら、配信物を分ける必要はない。本番の 1 サイトをそのまま使い、会場管理トークン（`venue_admin_tokens`、7.x 参照）を発行して渡す。相手は自分の会場の試合・審査員・進行のみ操作でき、他会場には触れない。渡すものは URL とトークンだけで、デプロイ作業は発生しない。
+
+### 13.4 現地フォールバック
+
+Pages は push しただけでは反映されず、ワークフローが失敗すると公開されない。大会直前に配信を差し替えたい場合に備え、docker-compose 配信を現地フォールバックとして用意しておくとよい（12.x 参照）。
+
+会場 LAN で運用する場合の注意:
+
+- `SUPABASE_URL` を運営 PC の LAN IP に向ける（`127.0.0.1` のままでは審査員端末から届かない）
+- その Origin（例 `http://192.168.1.10:8080`）を `ALLOWED_ORIGINS` に追加する
+- 会場 Wi-Fi の client isolation（AP アイソレーション）が有効だと端末間通信ができず成立しない。持ち込みルーターを使うか、事前に確認すること
+- HTTPS ではないため、ブラウザによっては警告が出る

@@ -1,0 +1,58 @@
+# GitHub Pages への配信。
+# リポジトリ直下をそのまま公開する従来方式(Deploy from a branch)では js/config.js を
+# コミットしないと 404 になるため、Actions でビルドして配信物を組み立てる。
+# js/config.js は docker の entrypoint と同じく js/config.template.js から生成する。
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同時デプロイを避ける。進行中のものはキャンセルしない(公開物を中途半端にしないため)。
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: envsubst を用意する
+        run: command -v envsubst >/dev/null || sudo apt-get install -y gettext-base
+
+      # ---------------------------------------------------------------
+      # 本番環境。協力先ごとに配信を分けたい場合は、このブロックを複製して
+      # OUT_DIR と vars.* を変えるだけでよい(例: OUT_DIR=dist/partner-a)。
+      # 詳しい手順は docs/developer-guide.md の「配布・デプロイ」を参照。
+      # ---------------------------------------------------------------
+      - name: 配信物を組み立てる(本番)
+        env:
+          OUT_DIR: dist
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+          AUDIO_BASE_URL: ${{ vars.AUDIO_BASE_URL || '../audio_zundamon/' }}
+          TOKEN_PREFIX: ${{ vars.TOKEN_PREFIX || 'khb-' }}
+          TOKEN_LENGTH: ${{ vars.TOKEN_LENGTH || '32' }}
+        run: ./tools/build-static.sh
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
