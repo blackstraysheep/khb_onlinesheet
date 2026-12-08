@@ -41,7 +41,7 @@ jobs:
           AUDIO_BASE_URL: ${{ vars.AUDIO_BASE_URL || '../audio_zundamon/' }}
           TOKEN_PREFIX: ${{ vars.TOKEN_PREFIX || 'khb-' }}
           TOKEN_LENGTH: ${{ vars.TOKEN_LENGTH || '32' }}
-        run: ./tools/build-static.sh
+        run: sh ./tools/build-static.sh
 
       - uses: actions/upload-pages-artifact@v3
         with:
